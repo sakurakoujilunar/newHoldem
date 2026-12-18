@@ -18,6 +18,7 @@ export type AchievementId =
   | 'club_tycoon'
   // New fun, quirky & tactical achievements
   | 'seven_two_legend'
+  | 'short_six_seven'
   | 'chip_whale'
   | 'high_card_hero'
   | 'short_stack_ninja'
@@ -61,6 +62,14 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     tier: 'obsidian',
     category: 'glory',
     priority: 130,
+  },
+  {
+    id: 'short_six_seven',
+    name: '短牌逆袭',
+    description: '短牌持不同花色 7-6 赢下底池',
+    tier: 'obsidian',
+    category: 'fun',
+    priority: 126,
   },
   {
     id: 'seven_two_legend',
@@ -427,6 +436,7 @@ export interface PlayerAchievementStats {
   // Extended fun & tactical milestones (optional for backward compatibility with persisted JSON)
   quadrupledChips?: boolean;
   sevenTwoWins?: number;
+  shortSixSevenWins?: number;
   pocketAcesWins?: number;
   acesCrackedCount?: number;
   highCardShowdownWins?: number;
@@ -480,6 +490,7 @@ export function createEmptyAchievementStats(): PlayerAchievementStats {
 }
 
 export interface HandAchievementInput {
+  ruleSetId?: import('./rules').RuleSetId;
   won: boolean;
   potWon: number;
   netChips: number;
@@ -562,6 +573,7 @@ export function evaluateAchievementsFromStats(
 
   // Extended fun & tactical achievements
   if (stats.quadrupledChips) unlocked.push('chip_whale');
+  if(stats.shortSixSevenWins)unlocked.push('short_six_seven')
   if ((stats.sevenTwoWins ?? 0) >= 1) unlocked.push('seven_two_legend');
   if ((stats.pocketAcesWins ?? 0) >= 1) unlocked.push('pocket_rockets');
   if ((stats.acesCrackedCount ?? 0) >= 1) unlocked.push('aces_cracked');
@@ -641,6 +653,15 @@ export function applyHandToAchievementStats(
         base.preflopFoldWins = (base.preflopFoldWins ?? 0) + 1;
       }
     }
+    const cards = input.holeCards;
+    if (
+      input.ruleSetId === 'shortdeck-v1' &&
+      cards?.length === 2 &&
+      cards[0].suit !== cards[1].suit &&
+      cards.some((c) => c.rank === 6) &&
+      cards.some((c) => c.rank === 7)
+    )
+      base.shortSixSevenWins = (base.shortSixSevenWins ?? 0) + 1;
     if (hasSevenTwoOff) {
       base.sevenTwoWins = (base.sevenTwoWins ?? 0) + 1;
     }

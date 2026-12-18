@@ -1239,7 +1239,7 @@ function PokerScene3DInner({
         if (previousStreetPot > 0) {
           nextMarkers.push({
             key: 'felt-pot',
-            positionTag: '上街底池',
+            positionTag: t.ruleSetId === 'shortdeck-v1' && t.phase === 'preflop' ? '前注' : '上街底池',
             amountText: previousStreetPot.toLocaleString(),
             tone: 'pot',
             worldX: POT_WORLD_POS.x,
@@ -1251,7 +1251,14 @@ function PokerScene3DInner({
           const a = anchors.get(p.id);
           if (!a || p.currentBet <= 0) continue;
           const bSlot = stacks.get(`bet:${p.id}`);
-          const posTag = posMap.get(p.id);
+          const posTag =
+            t.ruleSetId === 'shortdeck-v1'
+              ? p.seatIndex === t.dealerSeatIndex
+                ? t.phase === 'preflop'
+                  ? '按钮盲'
+                  : 'BTN'
+                : p.name
+              : posMap.get(p.id);
           const lbl = p.lastActionLabel ?? '';
           const tone: FeltOverlayMarker['tone'] = p.allIn
             ? 'allin'

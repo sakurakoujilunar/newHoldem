@@ -1,3 +1,5 @@
+import { shortScore, shortMix, draws } from './shortStrategy';
+import { evaluateBestHand } from './handEvaluator';
 import {
   getGtoPreflopMixForKey,
   getPostflopReachPctForKey,
@@ -5,7 +7,6 @@ import {
 } from './gtoPreflopRanges';
 import type {
   Card,
-  DecisionVerdict,
   HandReviewHeroDecision,
   HandReviewReport,
   HandReviewSessionContext,
@@ -25,11 +26,7 @@ export type GtoEvGrade = 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
 
 export type GtoActionKey = 'raise' | 'call' | 'check' | 'fold';
 
-export type NodeLockPresetId =
-  | 'over_fold'
-  | 'calling_station'
-  | 'over_bluff'
-  | 'passive_limper';
+export type NodeLockPresetId = 'over_fold' | 'calling_station' | 'over_bluff' | 'passive_limper';
 
 export interface GtoSolverMeta {
   engineLabel: string;
@@ -159,6 +156,8 @@ export interface GtoSpotWorkbenchData {
 }
 
 export interface GtoSpotAnalysisRequest {
+  opponentCount?: number;
+  ruleSetId?: import('./rules').RuleSetId;
   roomId?: string;
   handNumber: number;
   decisionStep: number;
@@ -214,21 +213,7 @@ export interface NodeLockPresetDefinition {
 // Constants & Canonical 13x13 Hand Table
 // ============================================================================
 
-export const MATRIX_RANKS = [
-  'A',
-  'K',
-  'Q',
-  'J',
-  'T',
-  '9',
-  '8',
-  '7',
-  '6',
-  '5',
-  '4',
-  '3',
-  '2',
-] as const;
+export const MATRIX_RANKS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'] as const;
 
 export const EV_GRADE_LABELS: Record<GtoEvGrade, string> = {
   best: '最优',
@@ -326,7 +311,10 @@ export function rankToChar(rank: Rank): string {
   return String(rank);
 }
 
-export function getCanonicalHandLabel(row: number, col: number): {
+export function getCanonicalHandLabel(
+  row: number,
+  col: number
+): {
   hand: string;
   kind: 'pair' | 'suited' | 'offsuit';
 } {
@@ -388,10 +376,7 @@ export function classifyEvLossGrade(
  * Geometric bet sizing across k remaining streets to commit effective stack cleanly:
  * (1 + 2f)^k = 1 + 2 * SPR  =>  f = ((1 + 2 * SPR)^(1/k) - 1) / 2
  */
-export function computeGeometricBetSizing(
-  spr: number,
-  streetsRemaining: number
-): GeometricSizingInfo {
+export function computeGeometricBetSizing(spr: number, streetsRemaining: number): GeometricSizingInfo {
   const k = Math.max(1, Math.min(3, Math.round(streetsRemaining)));
   const safeSpr = Math.max(0.2, spr);
   const rawFraction = (Math.pow(1 + 2 * safeSpr, 1 / k) - 1) / 2;
@@ -452,9 +437,7 @@ export function normalizeMixTo100(raw: RangeMatrixMix): RangeMatrixMix {
   const floored = exact.map((v) => Math.floor(v));
   let remainder = 100 - floored.reduce((a, b) => a + b, 0);
 
-  const order = exact
-    .map((v, idx) => ({ idx, frac: v - floored[idx] }))
-    .sort((a, b) => b.frac - a.frac);
+  const order = exact.map((v, idx) => ({ idx, frac: v - floored[idx] })).sort((a, b) => b.frac - a.frac);
 
   for (let i = 0; i < remainder; i += 1) {
     floored[order[i % order.length].idx] += 1;
@@ -638,7 +621,10 @@ export function analyzeHeroBlockers(
 // Range Geometry & Board Texture Evaluation
 // ============================================================================
 
-function describeBoardTexture(board: Card[], street: 'preflop' | 'flop' | 'turn' | 'river'): {
+function describeBoardTexture(
+  board: Card[],
+  street: 'preflop' | 'flop' | 'turn' | 'river'
+): {
   label: string;
   wetness: number; // 0..1
   highCardAdvantage: number; // -1..1 (positive favors aggressor / IP)
@@ -693,8 +679,7 @@ function describeBoardTexture(board: Card[], street: 'preflop' | 'flop' | 'turn'
     tags.push(`${rankToChar(topRank)} 高中低结构`);
   }
 
-  const highCardAdvantage =
-    topRank >= 13 && !isConnected ? 0.55 : topRank <= 9 && isConnected ? -0.35 : 0.15;
+  const highCardAdvantage = topRank >= 13 && !isConnected ? 0.55 : topRank <= 9 && isConnected ? -0.35 : 0.15;
 
   return {
     label: tags.join(' · '),
@@ -708,9 +693,7 @@ export function computeRangeGeometry(
   decision: HandReviewHeroDecision
 ): RangeGeometryMetrics {
   const street =
-    decision.street === 'flop' ||
-    decision.street === 'turn' ||
-    decision.street === 'river'
+    decision.street === 'flop' || decision.street === 'turn' || decision.street === 'river'
       ? decision.street
       : 'preflop';
 
@@ -720,44 +703,24 @@ export function computeRangeGeometry(
   const equityHint = decision.evidence.estimatedEquityPct ?? 52;
 
   const rangeAdvantagePct = round1(
-    clamp(
-      (isLatePos ? 3.2 : -1.5) +
-        texture.highCardAdvantage * 8.5 +
-        (equityHint - 50) * 0.12,
-      -12,
-      14
-    )
+    clamp((isLatePos ? 3.2 : -1.5) + texture.highCardAdvantage * 8.5 + (equityHint - 50) * 0.12, -12, 14)
   );
 
   const nutAdvantagePct = round1(
-    clamp(
-      rangeAdvantagePct * 1.15 + (texture.wetness < 0.45 ? 2.4 : -1.8),
-      -14,
-      16
-    )
+    clamp(rangeAdvantagePct * 1.15 + (texture.wetness < 0.45 ? 2.4 : -1.8), -14, 16)
   );
 
   const spr = round1(Math.max(0.2, decision.evidence.spr || 4.0));
   const sprZoneLabel =
-    spr <= 2.2
-      ? '低 SPR 套池承诺区'
-      : spr <= 5.5
-        ? '中深度几何下注区'
-        : '深筹码多街操作区';
+    spr <= 2.2 ? '低 SPR 套池承诺区' : spr <= 5.5 ? '中深度几何下注区' : '深筹码多街操作区';
 
   const potBefore = Math.max(1, decision.evidence.potBefore);
   const toCall = Math.max(0, decision.evidence.toCall);
-  const mdfPct =
-    toCall > 0
-      ? Math.round(decision.evidence.mdfPct)
-      : 100;
+  const mdfPct = toCall > 0 ? Math.round(decision.evidence.mdfPct) : 100;
   const bluffAlphaPct =
-    toCall > 0
-      ? Math.round((toCall / (potBefore + toCall)) * 100)
-      : Math.round((0.5 / 1.5) * 100); // Reference 50% pot bet alpha = 33%
+    toCall > 0 ? Math.round((toCall / (potBefore + toCall)) * 100) : Math.round((0.5 / 1.5) * 100); // Reference 50% pot bet alpha = 33%
 
-  const streetsRemaining =
-    street === 'preflop' ? 3 : street === 'flop' ? 3 : street === 'turn' ? 2 : 1;
+  const streetsRemaining = street === 'preflop' ? 3 : street === 'flop' ? 3 : street === 'turn' ? 2 : 1;
   const geometricSizing = computeGeometricBetSizing(spr, streetsRemaining);
 
   let recommendedStructure: string;
@@ -822,11 +785,7 @@ function intrinsicCellStrength(row: number, col: number): number {
 /**
  * Compute how many surviving concrete combos a 169-cell has given visible board cards.
  */
-function survivingCombosForCell(
-  row: number,
-  col: number,
-  visibleBoard: Card[]
-): number {
+function survivingCombosForCell(row: number, col: number, visibleBoard: Card[]): number {
   const r1 = (14 - row) as Rank;
   const r2 = (14 - col) as Rank;
   const countRankOnBoard = (r: Rank) => visibleBoard.filter((c) => c.rank === r).length;
@@ -867,6 +826,7 @@ function survivingCombosForCell(
 }
 
 export interface BuildMatrixParams {
+  ruleSetId?: import('./rules').RuleSetId;
   street: 'preflop' | 'flop' | 'turn' | 'river';
   heroPosition: string;
   heroCanonicalHand: string | null;
@@ -941,7 +901,7 @@ function evaluateCanonicalCellPostflop(
       madeTier = 0.32; // Underpair
     }
   } else if (highBoardCount >= 2 || lowBoardCount >= 2) {
-    madeTier = 0.90; // Trips / Full house
+    madeTier = 0.9; // Trips / Full house
   } else if (highBoardCount >= 1 && lowBoardCount >= 1) {
     madeTier = rHigh === topBoard ? 0.86 : 0.81; // Two pair
   } else if (highBoardCount >= 1 || lowBoardCount >= 1) {
@@ -953,19 +913,25 @@ function evaluateCanonicalCellPostflop(
     } else if (pairedRank === secondBoard) {
       madeTier = kickerRank >= 13 ? 0.55 : 0.48;
     } else {
-      madeTier = kickerRank >= 13 ? 0.40 : 0.34;
+      madeTier = kickerRank >= 13 ? 0.4 : 0.34;
     }
   } else {
     // Unpaired high card / air
     const twoOvers = rHigh > topBoard && rLow > topBoard;
     const oneAceOver = rHigh === 14 && topBoard < 14;
-    madeTier = twoOvers ? 0.25 : oneAceOver ? 0.21 : rHigh >= 13 ? 0.16 : 0.10;
+    madeTier = twoOvers ? 0.25 : oneAceOver ? 0.21 : rHigh >= 13 ? 0.16 : 0.1;
   }
 
   // Straight check & straight draw evaluation across board + canonical ranks
   const combinedSet = new Set<number>([...boardRanksDesc, rHigh, rLow]);
   const hasMadeStraight = (() => {
-    if (combinedSet.has(14) && combinedSet.has(2) && combinedSet.has(3) && combinedSet.has(4) && combinedSet.has(5)) {
+    if (
+      combinedSet.has(14) &&
+      combinedSet.has(2) &&
+      combinedSet.has(3) &&
+      combinedSet.has(4) &&
+      combinedSet.has(5)
+    ) {
       return true;
     }
     for (let hi = 14; hi >= 6; hi -= 1) {
@@ -1016,23 +982,45 @@ function evaluateCanonicalCellPostflop(
         const testBoard = new Set(boardOnly);
         testBoard.add(r);
         const makesAll = (() => {
-          if (testAll.has(14) && testAll.has(2) && testAll.has(3) && testAll.has(4) && testAll.has(5)) return true;
+          if (testAll.has(14) && testAll.has(2) && testAll.has(3) && testAll.has(4) && testAll.has(5))
+            return true;
           for (let hi = 14; hi >= 6; hi -= 1) {
-            if (testAll.has(hi) && testAll.has(hi - 1) && testAll.has(hi - 2) && testAll.has(hi - 3) && testAll.has(hi - 4)) return true;
+            if (
+              testAll.has(hi) &&
+              testAll.has(hi - 1) &&
+              testAll.has(hi - 2) &&
+              testAll.has(hi - 3) &&
+              testAll.has(hi - 4)
+            )
+              return true;
           }
           return false;
         })();
         const makesBoard = (() => {
-          if (testBoard.has(14) && testBoard.has(2) && testBoard.has(3) && testBoard.has(4) && testBoard.has(5)) return true;
+          if (
+            testBoard.has(14) &&
+            testBoard.has(2) &&
+            testBoard.has(3) &&
+            testBoard.has(4) &&
+            testBoard.has(5)
+          )
+            return true;
           for (let hi = 14; hi >= 6; hi -= 1) {
-            if (testBoard.has(hi) && testBoard.has(hi - 1) && testBoard.has(hi - 2) && testBoard.has(hi - 3) && testBoard.has(hi - 4)) return true;
+            if (
+              testBoard.has(hi) &&
+              testBoard.has(hi - 1) &&
+              testBoard.has(hi - 2) &&
+              testBoard.has(hi - 3) &&
+              testBoard.has(hi - 4)
+            )
+              return true;
           }
           return false;
         })();
         if (makesAll && !makesBoard) outRanks += 1;
       }
       if (outRanks >= 2) {
-        drawBonus += 0.20 * streetScale;
+        drawBonus += 0.2 * streetScale;
         hasStrongDraw = true;
       } else if (outRanks === 1) {
         drawBonus += 0.09 * streetScale;
@@ -1043,7 +1031,7 @@ function evaluateCanonicalCellPostflop(
   }
 
   const isBlockerBluffCandidate =
-    madeTier < 0.30 &&
+    madeTier < 0.3 &&
     ((kind === 'suited' && rHigh === 14) ||
       (maxBoardSuit >= 3 && rHigh >= 13) ||
       (rHigh === topBoard + 1 && kind === 'suited'));
@@ -1080,14 +1068,15 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
       : street === 'preflop' && facingBet && (params.facingBetBB ?? 1) > 1.25
         ? 1
         : 0;
-  const preflopFacingBetBB =
-    params.facingBetBB ?? (preflopFacingRaises === 0 ? 1 : 2.5);
+  const preflopFacingBetBB = params.facingBetBB ?? (preflopFacingRaises === 0 ? 1 : 2.5);
   const preflopCanCheck = street === 'preflop' && !facingBet;
 
   const cells: RangeMatrixCell[] = [];
 
-  for (let row = 0; row < 13; row += 1) {
-    for (let col = 0; col < 13; col += 1) {
+  const short = params.ruleSetId === 'shortdeck-v1';
+  const size = short ? 9 : 13;
+  for (let row = 0; row < size; row += 1) {
+    for (let col = 0; col < size; col += 1) {
       const { hand, kind } = getCanonicalHandLabel(row, col);
       const baseStrength = intrinsicCellStrength(row, col);
 
@@ -1095,7 +1084,46 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
       let inRangePct: number;
       let rawMix: RangeMatrixMix;
 
-      if (street === 'preflop') {
+      if (short) {
+        effectiveStrength = shortScore(14 - row, 14 - col, row < col);
+        inRangePct = 100;
+        if (visibleBoard.length) {
+          const suits: Suit[] = ['hearts', 'clubs', 'diamonds', 'spades'];
+          let count = 0,
+            sum = 0;
+          for (const a of suits)
+            for (const b of suits) {
+              if ((a === b) !== row < col) continue;
+              const hole: Card[] = [
+                { suit: a, rank: (14 - row) as Rank },
+                { suit: b, rank: (14 - col) as Rank },
+              ];
+              if (hole.some((c) => visibleBoard.some((d) => d.rank === c.rank && d.suit === c.suit)))
+                continue;
+              const cards = [...hole, ...visibleBoard];
+              const made = evaluateBestHand(cards, 'shortdeck-v1');
+              sum +=
+                0.12 +
+                Math.floor(made.score / 15 ** 5) * 0.15 +
+                draws(cards).hit * 0.35 +
+                effectiveStrength * 0.14;
+              count++;
+            }
+          effectiveStrength = count ? sum / count : 0;
+        }
+        const m = shortMix(
+          effectiveStrength,
+          potOddsPct / 250 + preflopFacingRaises * 0.05,
+          heroPosition === 'BTN',
+          !facingBet
+        );
+        rawMix = {
+          raise: m.raise * 100,
+          fold: m.fold * 100,
+          call: facingBet ? m.call * 100 : 0,
+          check: facingBet ? 0 : m.call * 100,
+        };
+      } else if (street === 'preflop') {
         // Use the EXACT shared 6-Max / HU / Nash 169-hand GTO preflop blueprint!
         const mix = getGtoPreflopMixForKey({
           handKey: hand,
@@ -1140,7 +1168,12 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
             // Strong top pair / combo draws -> primarily call + selective semi-bluff raise
             const raisePct = postEval.hasStrongDraw ? 26 : postEval.madeTier >= 0.68 ? 14 : 6;
             const callPct = clamp(100 - raisePct, 65, 94);
-            rawMix = { raise: raisePct, call: callPct, check: 0, fold: Math.max(0, 100 - raisePct - callPct) };
+            rawMix = {
+              raise: raisePct,
+              call: callPct,
+              check: 0,
+              fold: Math.max(0, 100 - raisePct - callPct),
+            };
           } else if (postEval.effectiveStrength >= foldThreshold) {
             // Bluff-catchers / middle pairs / marginal draws -> mixed call / fold around MDF
             const margin = clamp((postEval.effectiveStrength - foldThreshold) / 0.14, 0, 1);
@@ -1151,7 +1184,9 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
           } else if (postEval.effectiveStrength >= foldThreshold - 0.08) {
             // Weak pairs / gutshots / high overcards -> mostly fold with small peel/bluff-raise
             const raisePct = postEval.isBlockerBluffCandidate && street !== 'river' ? 10 : 0;
-            const callPct = Math.round(clamp(16 + (postEval.effectiveStrength - (foldThreshold - 0.08)) * 180, 10, 32));
+            const callPct = Math.round(
+              clamp(16 + (postEval.effectiveStrength - (foldThreshold - 0.08)) * 180, 10, 32)
+            );
             rawMix = {
               raise: raisePct,
               call: callPct,
@@ -1196,7 +1231,10 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
         street === 'preflop'
           ? gtoMix.fold >= 99
             ? 0
-            : Math.max(-0.2, (effectiveStrength - 0.42) * Math.max(2.4, potBB * 0.85) + (kind === 'suited' ? 0.14 : 0))
+            : Math.max(
+                -0.2,
+                (effectiveStrength - 0.42) * Math.max(2.4, potBB * 0.85) + (kind === 'suited' ? 0.14 : 0)
+              )
           : gtoMix.fold >= 98
             ? 0
             : (effectiveStrength - 0.36) * Math.max(2.0, potBB * 0.75) + (kind === 'suited' ? 0.08 : 0)
@@ -1208,11 +1246,7 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
       let evGainBB: number | undefined;
 
       if (nodeLockShift) {
-        const scale = clamp(
-          nodeLockShift.confidenceWeight * nodeLockShift.deviationIntensity,
-          0,
-          1
-        );
+        const scale = clamp(nodeLockShift.confidenceWeight * nodeLockShift.deviationIntensity, 0, 1);
         const shifted: RangeMatrixMix = { ...gtoMix };
 
         if (nodeLockShift.presetId === 'over_fold') {
@@ -1274,9 +1308,7 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
         deltaCallPct = finalMix.call - gtoMix.call;
       }
 
-      const combos = round1(
-        survivingCombosForCell(row, col, visibleBoard) * (inRangePct / 100)
-      );
+      const combos = round1(survivingCombosForCell(row, col, visibleBoard) * (inRangePct / 100));
 
       cells.push({
         hand,
@@ -1302,9 +1334,7 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
 // Opponent Read Auto-Mapping & Full Workbench Builder
 // ============================================================================
 
-export function inferRecommendedNodeLockPreset(
-  sessionProfileContext?: HandReviewSessionContext
-): {
+export function inferRecommendedNodeLockPreset(sessionProfileContext?: HandReviewSessionContext): {
   presetId: NodeLockPresetId;
   targetOpponent: HandReviewSessionOpponentRead | null;
   observedDeviationPct: number;
@@ -1328,7 +1358,7 @@ export function inferRecommendedNodeLockPreset(
       presetId: 'over_fold',
       targetOpponent: topOpp,
       observedDeviationPct: Math.round(clamp(topOpp.foldToBetPct - 42, 8, 38)),
-      sampleHands: Math.max(4, topOpp.handsObserved),
+      sampleHands: topOpp.handsObserved,
     };
   }
   if (topOpp.foldToBetPct <= 34 && topOpp.vpipPct >= 38) {
@@ -1336,7 +1366,7 @@ export function inferRecommendedNodeLockPreset(
       presetId: 'calling_station',
       targetOpponent: topOpp,
       observedDeviationPct: Math.round(clamp(46 - topOpp.foldToBetPct + 12, 10, 38)),
-      sampleHands: Math.max(4, topOpp.handsObserved),
+      sampleHands: topOpp.handsObserved,
     };
   }
   if (topOpp.aggressionFactor >= 2.8) {
@@ -1344,7 +1374,7 @@ export function inferRecommendedNodeLockPreset(
       presetId: 'over_bluff',
       targetOpponent: topOpp,
       observedDeviationPct: Math.round(clamp((topOpp.aggressionFactor - 1.8) * 14, 10, 36)),
-      sampleHands: Math.max(4, topOpp.handsObserved),
+      sampleHands: topOpp.handsObserved,
     };
   }
   if (topOpp.vpipPct >= 40 && topOpp.vpipPct - topOpp.pfrPct >= 18) {
@@ -1352,7 +1382,7 @@ export function inferRecommendedNodeLockPreset(
       presetId: 'passive_limper',
       targetOpponent: topOpp,
       observedDeviationPct: Math.round(clamp(topOpp.vpipPct - topOpp.pfrPct, 12, 36)),
-      sampleHands: Math.max(4, topOpp.handsObserved),
+      sampleHands: topOpp.handsObserved,
     };
   }
 
@@ -1360,30 +1390,8 @@ export function inferRecommendedNodeLockPreset(
     presetId: 'over_fold',
     targetOpponent: topOpp,
     observedDeviationPct: 18,
-    sampleHands: Math.max(4, topOpp.handsObserved),
+    sampleHands: topOpp.handsObserved,
   };
-}
-
-function estimateEvLossFromVerdict(
-  verdict: DecisionVerdict,
-  potBB: number,
-  actualAction: GtoActionKey,
-  recommendedAction: GtoActionKey
-): number {
-  if (actualAction === recommendedAction && verdict === 'optimal') return 0;
-  const safePot = Math.max(1.5, potBB);
-  switch (verdict) {
-    case 'optimal':
-      return round2(safePot * 0.003);
-    case 'acceptable':
-      return round2(safePot * 0.015);
-    case 'inaccuracy':
-      return round2(safePot * 0.042);
-    case 'mistake':
-      return round2(safePot * 0.135);
-    default:
-      return round2(safePot * 0.03);
-  }
 }
 
 export interface BuildGtoWorkbenchParams {
@@ -1403,15 +1411,14 @@ export interface BuildGtoWorkbenchParams {
 }
 
 export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotWorkbenchData {
+  const startedAt = Date.now();
   if (params.backendOverride) {
     return params.backendOverride;
   }
 
   const { report, decision, sessionProfileContext } = params;
   const street: 'preflop' | 'flop' | 'turn' | 'river' =
-    decision.street === 'flop' ||
-    decision.street === 'turn' ||
-    decision.street === 'river'
+    decision.street === 'flop' || decision.street === 'turn' || decision.street === 'river'
       ? decision.street
       : 'preflop';
 
@@ -1433,7 +1440,22 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
           : report.communityCards.slice(0, 5);
 
   const geometry = computeRangeGeometry(report, decision);
-  const blockers = analyzeHeroBlockers(report.heroHoleCards, report.communityCards, street);
+  const blockers: BlockerImpact[] =
+    report.ruleSetId === 'shortdeck-v1' && report.heroHoleCards
+      ? report.heroHoleCards.map((card, i) => {
+          const left = 9 - visibleBoard.filter((c) => c.suit === card.suit).length;
+          const removed = report.heroHoleCards!.filter((c) => c.suit === card.suit).length;
+          return {
+            id: 'suit-' + i,
+            title: rankToChar(card.rank) + SUIT_SYMBOL[card.suit] + ' 同花阻断',
+            impact: 'neutral',
+            cardRemovalPct: round1(
+              100 * (1 - ((left - removed) * (left - removed - 1)) / (left * (left - 1)))
+            ),
+            detail: '该花色未上桌 ' + left + ' 张，手中占 ' + removed + ' 张。移除比例仅针对该花色双张组合。',
+          };
+        })
+      : analyzeHeroBlockers(report.heroHoleCards, visibleBoard, street);
 
   const facingRaises =
     decision.evidence.facingRaises !== undefined
@@ -1443,13 +1465,15 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
         : 0;
   const facingBetBB =
     decision.evidence.facingBetBB ??
-    (street === 'preflop' ? round1(Math.max(1, (decision.evidence.toCall + bigBlind) / bigBlind)) : undefined);
+    (street === 'preflop'
+      ? round1(Math.max(1, (decision.evidence.toCall + bigBlind) / bigBlind))
+      : undefined);
   const effectiveStackBB =
-    decision.evidence.effectiveStackBB ??
-    round1(Math.max(10, (decision.evidence.spr || 4) * potBB));
+    decision.evidence.effectiveStackBB ?? round1(Math.max(10, (decision.evidence.spr || 4) * potBB));
   const isHeadsUp = Boolean(decision.evidence.isHeadsUp);
 
   const gtoMatrix = buildCanonical169Matrix({
+    ruleSetId: report.ruleSetId,
     street,
     heroPosition: report.heroPosition,
     heroCanonicalHand: report.canonicalHand,
@@ -1466,7 +1490,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
 
   // Extract Hero cell mix (now 100% consistent with preflopMix on preflop!)
   const heroCell = report.canonicalHand
-    ? gtoMatrix.find((c) => c.hand === report.canonicalHand) ?? null
+    ? (gtoMatrix.find((c) => c.hand === report.canonicalHand) ?? null)
     : null;
 
   const baseMix: RangeMatrixMix =
@@ -1495,18 +1519,18 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
             fold: facingBet ? (recommendedAction === 'fold' ? 72 : 14) : 0,
           });
 
-  const evLossBB = estimateEvLossFromVerdict(
-    decision.verdict,
-    potBB,
-    actualAction,
-    recommendedAction
-  );
+  // Terminal model for an optional passive-action comparison. Only call/fold
+  // nodes with estimated equity contribute. Numeric legacy fields are not grades.
+  const priced =
+    facingBet &&
+    decision.evidence.estimatedEquityPct != null &&
+    (actualAction === 'call' || actualAction === 'fold');
+  const callBB = decision.evidence.toCall / bigBlind;
+  const callValue = priced ? (decision.evidence.estimatedEquityPct! / 100) * (potBB + callBB) - callBB : 0;
+  const heroActionEvBB = actualAction === 'call' ? callValue : 0;
+  const bestActionEvBB = Math.max(0, callValue);
+  const evLossBB = round2(bestActionEvBB - heroActionEvBB);
   const evGradeInfo = classifyEvLossGrade(evLossBB, potBB);
-
-  const bestActionEvBB = heroCell
-    ? round2(Math.max(0.15, heroCell.evBB))
-    : round2(potBB * 0.36);
-  const heroActionEvBB = round2(bestActionEvBB - evLossBB);
 
   // Build legal action options with realistic multi-sizing postflop bet trees (33% / 50% / 66%-75% / 125% overbet)
   const legalKeys: GtoActionKey[] =
@@ -1604,10 +1628,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
         }
       });
     }
-    const primaryRecSizeIdx = floored.reduce(
-      (bestIdx, f, idx) => (f > floored[bestIdx] ? idx : bestIdx),
-      0
-    );
+    const primaryRecSizeIdx = floored.reduce((bestIdx, f, idx) => (f > floored[bestIdx] ? idx : bestIdx), 0);
 
     betSizes.forEach((b, idx) => {
       const freq = floored[idx];
@@ -1659,11 +1680,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
             ? 0
             : round2(bestActionEvBB - Math.max(0.12, (100 - freq) * 0.008 * Math.max(1, potBB * 0.3)));
       const raiseSizePct =
-        key === 'raise' && street !== 'preflop'
-          ? textureInfo.wetness >= 0.5
-            ? 75
-            : 66
-          : undefined;
+        key === 'raise' && street !== 'preflop' ? (textureInfo.wetness >= 0.5 ? 75 : 66) : undefined;
       const label =
         key === 'raise'
           ? street === 'preflop'
@@ -1696,22 +1713,16 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
   const priorKappa = Math.max(4, params.priorKappa ?? 16);
   const deviationPct = clamp(
     params.observedDeviationPct ??
-      (presetId === inferred.presetId
-        ? inferred.observedDeviationPct
-        : presetDef.defaultDeviationPct),
+      (presetId === inferred.presetId ? inferred.observedDeviationPct : presetDef.defaultDeviationPct),
     4,
     45
   );
   const observedPct = Math.round(clamp(presetDef.gtoBaselinePct + deviationPct, 5, 95));
-  const bayesian = computeBayesianPosterior(
-    presetDef.gtoBaselinePct,
-    observedPct,
-    sampleHands,
-    priorKappa
-  );
+  const bayesian = computeBayesianPosterior(presetDef.gtoBaselinePct, observedPct, sampleHands, priorKappa);
 
   const deviationIntensity = clamp(deviationPct / 30, 0.25, 1.0);
   const exploitMatrix = buildCanonical169Matrix({
+    ruleSetId: report.ruleSetId,
     street,
     heroPosition: report.heroPosition,
     heroCanonicalHand: report.canonicalHand,
@@ -1732,7 +1743,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
   });
 
   const heroExploitCell = report.canonicalHand
-    ? exploitMatrix.find((c) => c.hand === report.canonicalHand) ?? null
+    ? (exploitMatrix.find((c) => c.hand === report.canonicalHand) ?? null)
     : null;
 
   // Aggregate average exploit frequency shift across playable in-range hands (or Hero's cell)
@@ -1762,15 +1773,11 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
   });
 
   const evGainBB = round2(
-    Math.max(
-      0.06,
-      (heroExploitCell?.evGainBB ?? 0.32) * (0.7 + bayesian.confidenceWeight * 0.65)
-    )
+    Math.max(0.06, (heroExploitCell?.evGainBB ?? 0.32) * (0.7 + bayesian.confidenceWeight * 0.65))
   );
   const evGainPctPot = round1((evGainBB / Math.max(1, potBB)) * 100);
 
-  const targetPlayerName =
-    params.targetPlayerName ?? inferred.targetOpponent?.playerName ?? '桌面标准对手';
+  const targetPlayerName = params.targetPlayerName ?? inferred.targetOpponent?.playerName ?? '桌面标准对手';
 
   const counterSummaries: Record<NodeLockPresetId, string> = {
     over_fold: `锁定「${targetPlayerName}」面对下注后验弃牌率 ${bayesian.posteriorPct}%（高于盈亏平衡点 α=${geometry.bluffAlphaPct}%），Node-Lock 建议扩张带 A/K 或同花阻断牌的偷鸡与持续施压频率。`,
@@ -1794,15 +1801,18 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
       : 'PREFLOP';
 
   return {
-    source: street === 'preflop' ? 'blueprint' : 'heuristic',
+    source:
+      report.ruleSetId === 'shortdeck-v1' ? 'heuristic' : street === 'preflop' ? 'blueprint' : 'heuristic',
     solverMeta: {
       engineLabel:
-        street === 'preflop'
-          ? 'Preflop Blueprint · 待接入 TexasSolver'
-          : '客户端实时博弈引擎 · 已就绪接入 TexasSolver',
+        report.ruleSetId === 'shortdeck-v1'
+          ? '短牌 9×9 参考策略 · 经验估算'
+          : street === 'preflop'
+            ? 'Preflop Blueprint · 待接入 TexasSolver'
+            : '客户端实时博弈引擎 · 已就绪接入 TexasSolver',
       exploitabilityPctPot: null,
       iterations: null,
-      solveTimeMs: 4,
+      solveTimeMs: Date.now() - startedAt,
       cacheHit: false,
       canonicalBoardKey: boardKey,
     },
@@ -1818,8 +1828,10 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     recommendedLabel: decision.recommendedLabel,
     evLossBB,
     evLossPctPot: evGradeInfo.pctOfPot,
-    evGrade: evGradeInfo.grade,
-    evGradeLabel: evGradeInfo.label,
+    evGrade: ({ optimal: 'best', acceptable: 'good', inaccuracy: 'inaccuracy', mistake: 'mistake' } as const)[
+      decision.verdict
+    ],
+    evGradeLabel: decision.verdictLabel,
     heroActionEvBB,
     bestActionEvBB,
     actionOptions,
@@ -1869,9 +1881,10 @@ export function collectReportHeroDecisions(
  * Fallback decision node when a hand ended before recording an explicit heroDecision
  * (e.g., quick preflop fold or walk), ensuring the 13x13 GTO Matrix & Node-Lock Lab stay interactive.
  */
-export function createFallbackPreflopDecision(
-  report: HandReviewReport
-): { streetLabel: string; decision: HandReviewHeroDecision } {
+export function createFallbackPreflopDecision(report: HandReviewReport): {
+  streetLabel: string;
+  decision: HandReviewHeroDecision;
+} {
   const bb = Math.max(1, report.bigBlind || 20);
   const potBefore = Math.max(bb * 1.5, report.pot || bb * 1.5);
   const isFold = report.outcome === 'loss';
@@ -1913,9 +1926,7 @@ export function buildSpotAnalysisRequestPayload(
   roomId?: string
 ): GtoSpotAnalysisRequest {
   const street: 'preflop' | 'flop' | 'turn' | 'river' =
-    decision.street === 'flop' ||
-    decision.street === 'turn' ||
-    decision.street === 'river'
+    decision.street === 'flop' || decision.street === 'turn' || decision.street === 'river'
       ? decision.street
       : 'preflop';
 
@@ -1929,7 +1940,9 @@ export function buildSpotAnalysisRequestPayload(
     street,
     heroPosition: report.heroPosition,
     heroHoleCards: report.heroHoleCards ?? [],
-    communityCards: report.communityCards,
+    opponentCount: decision.evidence.opponentCount,
+    ruleSetId: report.ruleSetId,
+    communityCards: report.communityCards.slice(0, { preflop: 0, flop: 3, turn: 4, river: 5 }[street]),
     potBeforeChips: potBefore,
     toCallChips: decision.evidence.toCall,
     effectiveStackChips: Math.round(potBefore * spr),

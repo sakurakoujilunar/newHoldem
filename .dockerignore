@@ -19,3 +19,5 @@ promo-video
 UI_CONTRACT.md
 deploy
 **/*.test.ts
+
+.checks/

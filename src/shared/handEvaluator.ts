@@ -1,3 +1,4 @@
+import { classic, six, validateCards, type RuleSetId } from './rules';
 import type { Card, HandCategory, HandEvaluation, Rank } from './types';
 
 export const HAND_CATEGORY_NAMES: Record<HandCategory, string> = {
@@ -44,7 +45,7 @@ function encodeScore(category: HandCategory, tiebreakers: number[]): number {
   return score;
 }
 
-function evaluateFiveCards(cards: Card[]): HandEvaluation {
+function evaluateFiveCards(cards: Card[], id: RuleSetId): HandEvaluation {
   const sorted = [...cards].sort((a, b) => b.rank - a.rank);
   const ranks = sorted.map((c) => c.rank);
 
@@ -60,13 +61,11 @@ function evaluateFiveCards(cards: Card[]): HandEvaluation {
       straightHigh = uniqueRanks[0];
     } else if (
       uniqueRanks[0] === 14 &&
-      uniqueRanks[1] === 5 &&
-      uniqueRanks[2] === 4 &&
-      uniqueRanks[3] === 3 &&
-      uniqueRanks[4] === 2
+      uniqueRanks[1] === (id === six ? 9 : 5) &&
+      uniqueRanks[4] === (id === six ? 6 : 2)
     ) {
       isStraight = true;
-      straightHigh = 5;
+      straightHigh = uniqueRanks[1];
     }
   }
 
@@ -115,7 +114,7 @@ function evaluateFiveCards(cards: Card[]): HandEvaluation {
     return {
       category: 6,
       categoryName: HAND_CATEGORY_NAMES[6],
-      score: encodeScore(6, [trips, pair]),
+      score: encodeScore(id === six ? 5 : 6, [trips, pair]),
       bestCards: sorted,
     };
   }
@@ -124,7 +123,7 @@ function evaluateFiveCards(cards: Card[]): HandEvaluation {
     return {
       category: 5,
       categoryName: HAND_CATEGORY_NAMES[5],
-      score: encodeScore(5, ranks),
+      score: encodeScore(id === six ? 6 : 5, ranks),
       bestCards: sorted,
     };
   }
@@ -183,7 +182,8 @@ function evaluateFiveCards(cards: Card[]): HandEvaluation {
 /**
  * Evaluates the best 5-card Texas Hold'em hand from 5 to 7 cards.
  */
-export function evaluateBestHand(cards: Card[]): HandEvaluation {
+export function evaluateBestHand(cards: Card[], id: RuleSetId = classic): HandEvaluation {
+  validateCards(cards, id);
   if (cards.length < 5) {
     // Pre-flop or incomplete hand helper: evaluate pair/high-card among available cards
     const sorted = [...cards].sort((a, b) => b.rank - a.rank);
@@ -198,13 +198,16 @@ export function evaluateBestHand(cards: Card[]): HandEvaluation {
     return {
       category: 0,
       categoryName: sorted.length > 0 ? `高牌 ${formatRank(sorted[0].rank)}` : '高牌',
-      score: encodeScore(0, sorted.map((c) => c.rank)),
+      score: encodeScore(
+        0,
+        sorted.map((c) => c.rank)
+      ),
       bestCards: sorted,
     };
   }
 
   if (cards.length === 5) {
-    return evaluateFiveCards(cards);
+    return evaluateFiveCards(cards, id);
   }
 
   let best: HandEvaluation | null = null;
@@ -214,13 +217,7 @@ export function evaluateBestHand(cards: Card[]): HandEvaluation {
       for (let k = j + 1; k < n - 2; k++) {
         for (let l = k + 1; l < n - 1; l++) {
           for (let m = l + 1; m < n; m++) {
-            const candidate = evaluateFiveCards([
-              cards[i],
-              cards[j],
-              cards[k],
-              cards[l],
-              cards[m],
-            ]);
+            const candidate = evaluateFiveCards([cards[i], cards[j], cards[k], cards[l], cards[m]], id);
             if (!best || candidate.score > best.score) {
               best = candidate;
             }

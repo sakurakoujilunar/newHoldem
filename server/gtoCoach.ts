@@ -1,3 +1,5 @@
+import { equityStats } from './gtoRanges';
+import { shortMix, shortScore } from '../src/shared/shortStrategy';
 import type { Card, Rank, Suit } from '../src/shared/types';
 import {
   analyzeBoardTexture,
@@ -20,6 +22,7 @@ const VALID_SUITS = new Set<Suit>(['spades', 'hearts', 'diamonds', 'clubs']);
 const VALID_POSITIONS = new Set<GtoPosition>(['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB']);
 
 export interface GtoCoachRequest {
+  ruleSetId?: import('../src/shared/rules').RuleSetId;
   holeCards: Card[];
   communityCards?: Card[];
   position?: GtoPosition;
@@ -74,9 +77,7 @@ function isValidCard(c: unknown): c is Card {
  * Stateless GTO Spot Evaluator powering POST /api/gto/evaluate.
  * Computes exact preflop 6-max/Nash frequencies or postflop Monte Carlo equity + MDF + blockers + geometric sizing.
  */
-export function evaluateGtoSpot(
-  raw: GtoCoachRequest
-): GtoCoachReport | { ok: false; error: string } {
+export function evaluateGtoSpot(raw: GtoCoachRequest): GtoCoachReport | { ok: false; error: string } {
   if (!Array.isArray(raw.holeCards) || raw.holeCards.length !== 2 || !raw.holeCards.every(isValidCard)) {
     return { ok: false, error: '请提供 2 张有效的底牌 (holeCards)' };
   }
@@ -103,17 +104,23 @@ export function evaluateGtoSpot(
 
   const holeCards = allCards.slice(0, 2);
   const communityCards = allCards.slice(2);
-  const position: GtoPosition =
-    raw.position && VALID_POSITIONS.has(raw.position) ? raw.position : 'BTN';
-  const bigBlind = Math.max(1, Math.min(100_000, Number(raw.bigBlind) || 20));
+  const position: GtoPosition = raw.position && VALID_POSITIONS.has(raw.position) ? raw.position : 'BTN';
+  const short = raw.ruleSetId === 'shortdeck-v1';
+  if (raw.ruleSetId !== undefined && !short && raw.ruleSetId !== 'standard-v1')
+    return { ok: false, error: '未知玩法' };
+  if (short && allCards.some((c) => c.rank < 6)) return { ok: false, error: '短牌仅支持 6 至 A' };
+  const bigBlind = Math.max(1, Math.min(100_000, Number(raw.bigBlind) || (short ? 10 : 20)));
   const pot = Math.max(bigBlind, Math.min(10_000_000, Number(raw.pot) || bigBlind * 1.5));
   const toCall = Math.max(0, Math.min(10_000_000, Number(raw.toCall) || 0));
   const effectiveStack = Math.max(
     bigBlind,
     Math.min(10_000_000, Number(raw.effectiveStack) || bigBlind * 100)
   );
-  const opponents = Math.max(1, Math.min(5, Math.floor(Number(raw.opponents) || 1)));
-  const facingRaises = Math.max(0, Math.min(5, Math.floor(Number(raw.facingRaises) || (toCall > bigBlind ? 1 : 0))));
+  const opponents = Math.max(1, Math.floor(Number(raw.opponents) || 1));
+  const facingRaises = Math.max(
+    0,
+    Math.min(5, Math.floor(Number(raw.facingRaises) || (toCall > bigBlind ? 1 : 0)))
+  );
 
   const canonicalHand = toCanonicalHandKey(holeCards);
   const effectiveStackBB = Number((effectiveStack / bigBlind).toFixed(1));
@@ -124,6 +131,62 @@ export function evaluateGtoSpot(
     computeOptimalBluffRatio(toCall > 0 ? toCall : pot * 0.66, potBeforeBet).toFixed(4)
   );
 
+  if (opponents > (short ? 13 : 21)) return { ok: false, error: '超过牌桌容量' };
+  if (short) {
+    const [a, b] = holeCards;
+    const stats = equityStats({
+      ruleSetId: raw.ruleSetId,
+      holeCards,
+      board: communityCards,
+      opponentCount: opponents,
+      iterations: 1600,
+    });
+    const preflopMix = board.length
+      ? null
+      : shortMix(
+          shortScore(a.rank, b.rank, a.suit === b.suit),
+          0.07 * facingRaises + potOdds * 0.45,
+          position === 'BTN',
+          !toCall
+        );
+    const recommendedAction =
+      stats.equity < potOdds
+        ? 'fold'
+        : (preflopMix ? preflopMix.raise > 0.55 : stats.equity > 0.66) && effectiveStack > toCall
+          ? 'raise'
+          : toCall
+            ? 'call'
+            : 'check';
+    return {
+      ok: true,
+      street:
+        board.length === 0 ? 'preflop' : board.length === 3 ? 'flop' : board.length === 4 ? 'turn' : 'river',
+      canonicalHand,
+      position,
+      effectiveStackBB,
+      potOdds,
+      mdf,
+      optimalBluffRatio,
+      geometricBetFraction: computeGeometricBetFraction(pot, effectiveStack, Math.min(3, 6 - board.length)),
+      preflopMix,
+      equity: stats.equity,
+      boardTexture: null,
+      blockers: null,
+      recommendedAction,
+      recommendedSizeBB: null,
+      rationale:
+        '短牌参考策略，按按钮盲计量。对 ' +
+        opponents +
+        ' 位随机对手' +
+        stats.method +
+        stats.samples +
+        ' 次，独赢率 ' +
+        (stats.win * 100).toFixed(1) +
+        '%，平局率 ' +
+        (stats.tie * 100).toFixed(1) +
+        '%。',
+    };
+  }
   // --- Preflop Evaluation ---
   if (communityCards.length === 0) {
     const mix = getGtoPreflopMix({
@@ -147,7 +210,12 @@ export function evaluateGtoSpot(
             ? position === 'SB'
               ? 3
               : 2.5
-            : Number((((toCall + bigBlind) / bigBlind) * (position === 'SB' || position === 'BB' ? 3.5 : 3)).toFixed(1));
+            : Number(
+                (
+                  ((toCall + bigBlind) / bigBlind) *
+                  (position === 'SB' || position === 'BB' ? 3.5 : 3)
+                ).toFixed(1)
+              );
     } else if (toCall === 0) {
       recommendedAction = 'check';
     } else if (mix.call >= mix.fold && mix.call > 0) {
@@ -180,8 +248,7 @@ export function evaluateGtoSpot(
   }
 
   // --- Postflop Evaluation ---
-  const street =
-    communityCards.length === 3 ? 'flop' : communityCards.length === 4 ? 'turn' : 'river';
+  const street = communityCards.length === 3 ? 'flop' : communityCards.length === 4 ? 'turn' : 'river';
   const streetsRemaining = street === 'flop' ? 3 : street === 'turn' ? 2 : 1;
   const boardTexture = analyzeBoardTexture(communityCards);
   const blockers = evaluateBlockers(holeCards, communityCards, boardTexture);
@@ -206,7 +273,10 @@ export function evaluateGtoSpot(
   if (toCall === 0) {
     if (equity >= 0.66) {
       recommendedAction = 'raise';
-      const frac = boardTexture.isDryHighBoard && street === 'flop' ? 0.33 : Math.min(1.0, Math.max(0.5, geometricBetFraction));
+      const frac =
+        boardTexture.isDryHighBoard && street === 'flop'
+          ? 0.33
+          : Math.min(1.0, Math.max(0.5, geometricBetFraction));
       recommendedSizeBB = Number(((pot * frac) / bigBlind).toFixed(1));
       rationale = `胜率 ${(equity * 100).toFixed(1)}% 领先范围，建议价值下注约 ${Math.round(frac * 100)}% 底池（几何尺度 ${Math.round(geometricBetFraction * 100)}%）。`;
     } else if (street === 'river' && equity <= 0.25 && blockers.bluffScore >= 0.5) {
@@ -285,10 +355,7 @@ export async function evaluateGtoSpotWithCoach(
     return { ...enrichedBase, llmCoachAdvice: null };
   }
 
-  const baseUrl = (process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com').replace(
-    /\/+$/,
-    ''
-  );
+  const baseUrl = (process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com').replace(/\/+$/, '');
   const model = process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat';
 
   try {
@@ -307,7 +374,9 @@ export async function evaluateGtoSpotWithCoach(
           {
             role: 'system',
             content:
-              '你是专业无限注德州扑克 GTO 与剥削策略教练。请基于给定的精确数学指标（手牌、位置、胜率、底池赔率、MDF、阻断牌、建议动作，以及可选的贝叶斯对手画像与 RNR 剥削建议），用 2-3 句简明中文给出实战思路与注意事项，不要编造数据。',
+              raw.ruleSetId === 'shortdeck-v1'
+                ? '你是短牌教练。6至A，A6789最小顺，同花胜葫芦，顺子胜三条，全员前注加按钮盲。BB指按钮盲。解释参考策略与权益，勿推断暗牌。'
+                : '你是专业无限注德州扑克 GTO 与剥削策略教练。请基于给定的精确数学指标（手牌、位置、胜率、底池赔率、MDF、阻断牌、建议动作，以及可选的贝叶斯对手画像与 RNR 剥削建议），用 2-3 句简明中文给出实战思路与注意事项，不要编造数据。',
           },
           {
             role: 'user',

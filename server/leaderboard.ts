@@ -661,6 +661,7 @@ export class LeaderboardStore {
     currentChips?: number;
     startingChips?: number;
     bigBlind?: number;
+    ruleSetId?:import('../src/shared/rules').RuleSetId;
     holeCards?: Card[];
     communityCardsCount?: number;
     wasSplitPot?: boolean;
@@ -733,6 +734,7 @@ export class LeaderboardStore {
       currentChips: params.currentChips ?? 0,
       startingChips: params.startingChips ?? 2000,
       bigBlind: params.bigBlind ?? 20,
+      ruleSetId: params.ruleSetId,
       holeCards: params.holeCards,
       communityCardsCount: params.communityCardsCount,
       wasSplitPot: params.wasSplitPot,

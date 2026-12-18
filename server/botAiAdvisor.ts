@@ -1,3 +1,4 @@
+import { equityStats } from './gtoRanges';
 import type { PlayerAction, TableState } from '../src/shared/types';
 import { getAvailableActions } from '../src/shared/pokerEngine';
 import { chooseBotAction, evaluatePostflopStrength, resolveGtoPosition } from './botAi';
@@ -55,14 +56,23 @@ export async function chooseBotActionWithAiEnhancement(params: {
     return { action: baseline, source: 'gto-rnr' };
   }
 
-  const strength = evaluatePostflopStrength(bot.holeCards, state.communityCards);
+  const short = state.ruleSetId === 'shortdeck-v1';
+  const strength = short
+    ? equityStats({
+        ruleSetId: state.ruleSetId,
+        holeCards: bot.holeCards,
+        board: state.communityCards,
+        opponentCount: state.players.filter((p) => p.inHand && !p.folded && p !== bot).length,
+        rng: params.rng,
+      }).equity
+    : evaluatePostflopStrength(bot.holeCards, state.communityCards);
   // Skip LLM call on trivial absolute nuts or pure check-back spots to preserve latency
   if (strength >= 0.94 && baseline.type === 'raise') {
     return { action: baseline, source: 'gto-rnr' };
   }
 
-  const texture = analyzeBoardTexture(state.communityCards);
-  const blockers = evaluateBlockers(bot.holeCards, state.communityCards, texture);
+  const texture = short ? null : analyzeBoardTexture(state.communityCards);
+  const blockers = texture ? evaluateBlockers(bot.holeCards, state.communityCards, texture) : null;
   const callAmt = available.canCall ? available.callAmount : 0;
   const mdf = computeMdf(Math.max(1, state.pot - callAmt), callAmt);
 
@@ -83,7 +93,11 @@ export async function chooseBotActionWithAiEnhancement(params: {
 
   const spotSummary = {
     street: state.phase,
-    position: resolveGtoPosition(state, bot.seatIndex),
+    position: short
+      ? bot.seatIndex === state.dealerSeatIndex
+        ? 'BTN'
+        : '非按钮'
+      : resolveGtoPosition(state, bot.seatIndex),
     hand: toCanonicalHandKey(bot.holeCards),
     board: state.communityCards.map((c) => `${c.rank}${c.suit[0]}`),
     potBB: Number((state.pot / Math.max(1, state.bigBlind)).toFixed(1)),
@@ -91,7 +105,7 @@ export async function chooseBotActionWithAiEnhancement(params: {
     stackBB: Number((bot.chips / Math.max(1, state.bigBlind)).toFixed(1)),
     handStrength: Number(strength.toFixed(2)),
     mdfPct: Math.round(mdf * 100),
-    blockerScore: Number(blockers.bluffScore.toFixed(2)),
+    blockerScore: blockers ? Number(blockers.bluffScore.toFixed(2)) : null,
     baselineGtoRnrAction: baseline,
     opponentProfile: oppRead
       ? {
@@ -122,7 +136,10 @@ export async function chooseBotActionWithAiEnhancement(params: {
           {
             role: 'system',
             content:
-              'You are a high-stakes NLHE GTO+Exploitative tactical advisor. Return strictly JSON: {"action":"fold"|"check"|"call"|"raise","betPotFrac":0.33|0.5|0.66|0.75|1.0|1.25,"reason":"short zh reason"}. Keep baselineGtoRnrAction unless opponent profile strongly justifies an exploitative shift.',
+              (short
+                ? 'Short deck only, ranks 6 to A, A6789 low, flush beats full house, straight beats trips. Ante plus live button blind. BB means button blind, handStrength is estimated equity. '
+                : 'You are a high-stakes NLHE tactical advisor.') +
+              ' Return strictly JSON: {"action":"fold"|"check"|"call"|"raise","betPotFrac":0.33|0.5|0.66|0.75|1.0|1.25,"reason":"short zh reason"}. Keep baselineGtoRnrAction unless opponent profile strongly justifies an exploitative shift.',
           },
           { role: 'user', content: JSON.stringify(spotSummary) },
         ],

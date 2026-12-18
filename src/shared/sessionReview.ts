@@ -362,7 +362,7 @@ export function buildSessionReviewSummary(
 
   if (cumulativeChips > 0) {
     sessionStrengths.push(
-      `本场收官盈利 +${cumulativeChips.toLocaleString()}（+${cumulativeBB} BB），胜率 ${winRatePct}%（${handsWon}/${totalHands} 手）。`
+      `本场收官盈利 +${cumulativeChips.toLocaleString()}（+${cumulativeBB} ${params.reports[0]?.ruleSetId === 'shortdeck-v1' ? '按钮盲' : 'BB'}），胜率 ${winRatePct}%（${handsWon}/${totalHands} 手）。`
     );
   }
 

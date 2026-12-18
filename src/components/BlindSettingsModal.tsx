@@ -142,6 +142,7 @@ export function BlindSettingsModal({
     table.manualBlindTarget
   );
   const [error, setError] = useState<string | null>(null);
+  const short = table.ruleSetId === 'shortdeck-v1';
   const wasOpenRef = useRef(false);
 
   // Bot chat & companion settings state (moved cleanly out of TableChatPanel)
@@ -221,10 +222,10 @@ export function BlindSettingsModal({
       !Number.isFinite(bb) ||
       sb < 1 ||
       sb > 5000 ||
-      bb <= sb ||
+      bb<1 || (!short&&bb<=sb) ||
       bb > 10000
     ) {
-      setError('小盲需在 1–5000 之间，且大盲须大于小盲（上限 10000）');
+      setError(short?'前注需在 1–5000 之间，按钮盲需在 1–10000 之间':'小盲需在 1–5000 之间，且大盲须大于小盲（上限 10000）');
       return;
     }
     onSave({
@@ -321,7 +322,7 @@ export function BlindSettingsModal({
                 : 'text-[#87928C] hover:text-[#D5DDD8]'
             }`}
           >
-            盲注与盲位
+            {short?'前注与按钮':'盲注与盲位'}
             {activeTab === 'blinds' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
             )}
@@ -350,7 +351,7 @@ export function BlindSettingsModal({
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-[#D6DDD9]">
-                  盲注额度（SB / BB）
+                  {short?'强制投入（前注 / 按钮盲）':'盲注额度（SB / BB）'}
                 </span>
                 <span className="text-[11px] text-[#7D8882]">
                   {!isHost
@@ -393,7 +394,7 @@ export function BlindSettingsModal({
                     htmlFor="blind-sb-input"
                     className="mb-1 block text-[11px] text-[#8E9994]"
                   >
-                    小盲 (SB)
+                    {short?'全员前注':'小盲 (SB)'}
                   </label>
                   <input
                     id="blind-sb-input"
@@ -415,13 +416,13 @@ export function BlindSettingsModal({
                     htmlFor="blind-bb-input"
                     className="mb-1 block text-[11px] text-[#8E9994]"
                   >
-                    大盲 (BB)
+                    {short?'按钮盲':'大盲 (BB)'}
                   </label>
                   <input
                     id="blind-bb-input"
                     data-testid="blind-bb-input"
                     type="number"
-                    min={2}
+                    min={short?1:2}
                     max={10000}
                     disabled={!isHost}
                     value={bbInput}
@@ -438,7 +439,7 @@ export function BlindSettingsModal({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[#D6DDD9]">
-                  下局盲位安排
+                  {short?'下局按钮':'下局盲位安排'}
                 </span>
                 {isHost && (
                   <button
@@ -458,15 +459,15 @@ export function BlindSettingsModal({
 
               {eligibleCount < 2 ? (
                 <div className="rounded-md border border-white/[0.07] bg-[#080A0C] px-3.5 py-3 text-xs text-[#84908A]">
-                  入座 2 名以上有筹码玩家后可预览或指定下局庄位与大小盲位。
+                  {short?'按钮在有筹码的座位间轮转。':'入座 2 名以上有筹码玩家后可预览或指定下局庄位与大小盲位。'}
                 </div>
               ) : (
                 <div className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
                   {sortedPlayers.map((p) => {
                     const hasChips = p.chips > 0;
                     const isPreviewD = preview.dealerSeatIndex === p.seatIndex;
-                    const isPreviewSb = preview.smallBlindSeatIndex === p.seatIndex;
-                    const isPreviewBb = preview.bigBlindSeatIndex === p.seatIndex;
+                    const isPreviewSb = !short && preview.smallBlindSeatIndex === p.seatIndex;
+                    const isPreviewBb = !short && preview.bigBlindSeatIndex === p.seatIndex;
                     const isPinnedD =
                       manualTarget?.seatIndex === p.seatIndex &&
                       manualTarget.role === 'dealer';
@@ -511,7 +512,7 @@ export function BlindSettingsModal({
                           </div>
                         </div>
 
-                        {isHost && (
+                        {isHost && !short && (
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
@@ -579,7 +580,7 @@ export function BlindSettingsModal({
                   data-testid="save-blind-settings-btn"
                   className="h-9 rounded-md bg-[#D4A853] px-4 text-xs font-semibold text-[#0F1210] hover:bg-[#E1B968] transition-colors"
                 >
-                  保存盲注
+                  {short?'保存注额':'保存盲注'}
                 </button>
               )}
             </div>

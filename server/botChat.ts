@@ -71,7 +71,7 @@ export function selectRespondingBot(
  */
 export function buildBotChatMessages(params: {
   bot: TablePlayer;
-  table: Pick<TableState, 'phase' | 'pot' | 'bigBlind' | 'handNumber' | 'winners'>;
+  table: Pick<TableState, 'ruleSetId'|'phase' | 'pot' | 'bigBlind' | 'handNumber' | 'winners'>;
   recentChat: ChatMessage[];
   trigger: BotChatTrigger;
 }): DeepSeekChatMessage[] {
@@ -81,6 +81,9 @@ export function buildBotChatMessages(params: {
   const phaseLabel = PHASE_CN[table.phase] ?? '牌局中';
 
   const systemPrompt = [
+    table.ruleSetId === 'shortdeck-v1'
+      ? '短牌仅6至A，A6789为最小顺，同花大于葫芦，全员前注加按钮盲。'
+      : '经典长牌，大小盲。',
     `你是德州扑克俱乐部牌桌上的牌友「${bot.name}」，性格：${tone}。`,
     '任务：在牌桌聊天里自然搭一句短话，或者只回 1~2 个贴合气氛的 emoji 表情（如 😎 🔥 🤔 😏 👏 😂 🃏 🫡 💸 😮‍💨）。',
     '硬性要求：',

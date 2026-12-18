@@ -934,7 +934,7 @@ export function buildPlayerPersonaReport(
       title: '翻前范围过窄，盲注流失偏快',
       evidence: `VPIP ${vpipPct}%（偏紧）`,
       detail: '只等待顶级强牌会让你在盲注循环中持续失血，且一旦加注容易被对手读出超强牌而集体弃牌。',
-      actionableTip: '在 CO/BTN 位适当加入同花连张（如 76s–JTs）与同花 A（A2s–A9s）作为开池偷盲牌。',
+      actionableTip: '在 CO/BTN 位适当加入同花连张（如 76s–JTs）与同花 A（A6s–A9s）作为开池偷盲牌。',
     });
   }
 

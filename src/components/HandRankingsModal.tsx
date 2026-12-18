@@ -6,6 +6,7 @@ import { PlayingCard } from './PlayingCard';
 export type RankingsModalTab = 'rankings' | 'gallery';
 
 interface HandRankingsModalProps {
+  short?: boolean;
   open: boolean;
   initialTab?: RankingsModalTab;
   onClose: () => void;
@@ -33,6 +34,7 @@ const SUIT_OPTIONS: Array<{ id: Suit; label: string; symbol: string; isRed: bool
 
 export function HandRankingsModal({
   open,
+  short = false,
   initialTab = 'rankings',
   onClose,
 }: HandRankingsModalProps) {
@@ -122,41 +124,51 @@ export function HandRankingsModal({
             data-testid="tab-rankings"
             onClick={() => setTab('rankings')}
             className={`relative pb-2.5 font-medium transition-colors ${
-              tab === 'rankings'
-                ? 'text-[#F0DFB3]'
-                : 'text-[#87928C] hover:text-[#D5DDD8]'
+              tab === 'rankings' ? 'text-[#F0DFB3]' : 'text-[#87928C] hover:text-[#D5DDD8]'
             }`}
           >
             牌型大小
-            {tab === 'rankings' && (
-              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
-            )}
+            {tab === 'rankings' && <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />}
           </button>
           <button
             type="button"
             data-testid="tab-card-gallery"
             onClick={() => setTab('gallery')}
             className={`relative pb-2.5 font-medium transition-colors ${
-              tab === 'gallery'
-                ? 'text-[#F0DFB3]'
-                : 'text-[#87928C] hover:text-[#D5DDD8]'
+              tab === 'gallery' ? 'text-[#F0DFB3]' : 'text-[#87928C] hover:text-[#D5DDD8]'
             }`}
           >
             牌面图鉴
-            {tab === 'gallery' && (
-              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
-            )}
+            {tab === 'gallery' && <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />}
           </button>
         </div>
 
         {tab === 'rankings' ? (
           <div className="overflow-y-auto px-6 py-4 divide-y divide-white/5">
-            {RANKINGS.map((item) => (
+            {(short
+              ? [0, 1, 2, 4, 3, 5, 6, 7, 8, 9].map((i, n) => ({
+                  ...RANKINGS[i],
+                  rank: String(n + 1),
+                  example:
+                    [
+                      '',
+                      'A♥ 9♥ 8♥ 7♥ 6♥',
+                      '',
+                      '',
+                      'A♦ J♦ 8♦ 6♦ 9♦',
+                      'A♣ 9♠ 8♥ 7♦ 6♠',
+                      '8♠ 8♥ 8♦ A♣ 7♠',
+                      'J♠ J♦ 6♣ 6♥ A♠',
+                      'A♠ A♥ Q♦ 9♣ 7♠',
+                      'A♣ J♠ 9♦ 6♥ 7♣',
+                    ][i] || RANKINGS[i].example,
+                  desc: i === 5 ? 'A6789 最小，TJQKA 最大' : RANKINGS[i].desc,
+                }))
+              : RANKINGS
+            ).map((item) => (
               <div key={item.rank} className="flex items-center justify-between gap-4 py-2.5">
                 <div className="flex items-center gap-3">
-                  <span className="font-mono-num w-5 text-xs font-semibold text-[#87948F]">
-                    {item.rank}.
-                  </span>
+                  <span className="font-mono-num w-5 text-xs font-semibold text-[#87948F]">{item.rank}.</span>
                   <div>
                     <div className="text-sm font-semibold text-[#F4F3EE]">{item.name}</div>
                     <div className="text-xs text-[#94A39D]">{item.desc}</div>

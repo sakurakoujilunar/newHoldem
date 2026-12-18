@@ -1,3 +1,4 @@
+import { stakes } from '../shared/rules';
 import { useEffect, useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import {
@@ -324,7 +325,9 @@ function StreetPotLineChart({ table }: { table: ClientTableView }) {
         currentPot: table.pot,
         currentCommunityCardCount: table.communityCards.length,
         currentPotTimeline: table.analytics?.currentPotTimeline ?? [],
-        handHistory: table.analytics?.handHistory ?? [],
+        handHistory: (table.analytics?.handHistory ?? []).filter(
+          (h) => (h.ruleSetId ?? 'standard-v1') === (table.ruleSetId ?? 'standard-v1')
+        ),
       }),
     [
       table.handNumber,
@@ -332,6 +335,7 @@ function StreetPotLineChart({ table }: { table: ClientTableView }) {
       table.pot,
       table.communityCards.length,
       table.analytics?.currentPotTimeline,
+      table.ruleSetId,
       table.analytics?.handHistory,
     ]
   );
@@ -461,7 +465,10 @@ export function TableAnalyticsDrawer({
     }
   }, [requestedTab]);
 
-  const handHistory = table.analytics?.handHistory ?? [];
+  const records = table.analytics?.handHistory ?? [];
+  const handHistory = records.filter(
+    (h) => (h.ruleSetId ?? 'standard-v1') === (table.ruleSetId ?? 'standard-v1')
+  );
   const playerStatsMap = table.analytics?.playerStats ?? {};
 
   const { chipTrendData, trackedPlayers } = useMemo(() => {
@@ -558,7 +565,7 @@ export function TableAnalyticsDrawer({
     },
   ];
 
-  const replayHandsDesc = useMemo(() => [...handHistory].reverse(), [handHistory]);
+  const replayHandsDesc = useMemo(() => [...records].reverse(), [records]);
 
   const inTableStandings = useMemo(() => {
     const rows = table.players.map((p) => {
@@ -990,7 +997,7 @@ export function TableAnalyticsDrawer({
                         <div>
                           <div className="flex items-center gap-2 text-xs font-semibold text-[#F3F1EC]">
                             <span className="font-mono-num text-[#D4A853]">
-                              第 {h.handNumber} 局
+                              第 {h.handNumber} 局 · {stakes(h)}
                             </span>
                             <span className="text-[#7E8883] font-normal">
                               {formatShortTime(h.timestamp)}

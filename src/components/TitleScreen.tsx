@@ -1,3 +1,4 @@
+import { stakes } from '../shared/rules';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -34,6 +35,7 @@ interface TitleScreenProps {
   onEnterTable: (playerName: string, roomId: string, avatar: string) => void;
   onDismissInvite?: () => void;
   onCreateRoom: (params: {
+    ruleSetId?: import('../shared/rules').RuleSetId;
     tableName: string;
     roomId?: string;
     smallBlind: number;
@@ -108,6 +110,7 @@ export function TitleScreen({
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newTableName, setNewTableName] = useState('');
+  const [short, setShort] = useState(false);
   const [customSb, setCustomSb] = useState(10);
   const [customBb, setCustomBb] = useState(20);
   const [startingChips, setStartingChips] = useState<number>(2000);
@@ -179,7 +182,7 @@ export function TitleScreen({
     e.preventDefault();
     if (creating) return;
     const sb = Math.max(1, Math.min(5000, Math.floor(Number(customSb) || 10)));
-    const bb = Math.max(sb + 1, Math.min(10000, Math.floor(Number(customBb) || sb * 2)));
+    const bb = Math.max(short ? 1 : sb + 1, Math.min(10000, Math.floor(Number(customBb) || sb * 2)));
     setCreating(true);
     const safeStarting = Math.max(
       bb * 10,
@@ -190,6 +193,7 @@ export function TitleScreen({
     try {
       const created = await onCreateRoom({
         tableName: newTableName.trim(),
+        ruleSetId: short ? 'shortdeck-v1' : 'standard-v1',
         smallBlind: sb,
         bigBlind: bb,
         startingChips: safeStarting,
@@ -354,6 +358,16 @@ export function TitleScreen({
             </div>
           )}
 
+          <div className="mt-5 flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[#9AA5A0]">快速建桌</span>
+            {([false,true]).map(s=><button key={String(s)} disabled={creating} className="rounded border border-white/15 px-3 py-2 text-[#E8CF96] hover:border-[#D4A853]" onClick={async()=>{
+              setCreating(true)
+              try{
+                const room=await onCreateRoom({tableName:'',ruleSetId:s?'shortdeck-v1':'standard-v1',smallBlind:10,bigBlind:s?10:20,startingChips:2000,turnTimeoutSec:30})
+                if(room)openSeatModalForRoom(room.roomId,room.tableName)
+              }finally{setCreating(false)}
+            }}>{s?'短牌 · 前注 10 / 按钮盲 10':'长牌 · 10/20'}</button>)}
+          </div>
           {/* Directory Toolbar */}
           <div className="mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
             <div className="flex items-center gap-2 text-xs text-[#8D9792]">
@@ -447,7 +461,8 @@ export function TitleScreen({
 
               <div>
                 <span className="block text-[11px] font-medium text-[#A1ABA6] mb-1.5">
-                  盲注级别
+                  <span className="flex gap-2 mb-3">{[false,true].map(s=><button key={String(s)} type="button" aria-pressed={s===short} className={'flex-1 rounded border py-2 text-sm '+(s===short?'border-[#D4A853] text-[#D4A853]':'border-white/15')} onClick={()=>{setShort(s);setCustomSb(10);setCustomBb(s?10:20)}}>{s?'短牌 · 36 张':'经典长牌 · 52 张'}</button>)}</span>
+                  {short?'全员前注 / 按钮盲 · 同花胜葫芦 · A6789 最小顺 · 最多14人':'盲注级别'}
                 </span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {BLIND_PRESETS.map((preset) => {
@@ -474,24 +489,24 @@ export function TitleScreen({
 
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <div className="flex items-center gap-2 rounded border border-white/[0.1] bg-[#080A0B] px-2.5 h-8">
-                    <span className="text-[11px] text-[#8E9893] shrink-0">小盲</span>
+                    <span className="text-[11px] text-[#8E9893] shrink-0">{short?'前注':'小盲'}</span>
                     <input
                       type="number"
                       min={1}
                       max={5000}
-                      aria-label="自定义小盲"
+                      aria-label={short?'全员前注':'自定义小盲'}
                       value={customSb}
                       onChange={(e) => setCustomSb(Number(e.target.value))}
                       className="font-mono-num w-full bg-transparent text-right text-xs text-[#F3F1EC] focus:outline-none"
                     />
                   </div>
                   <div className="flex items-center gap-2 rounded border border-white/[0.1] bg-[#080A0B] px-2.5 h-8">
-                    <span className="text-[11px] text-[#8E9893] shrink-0">大盲</span>
+                    <span className="text-[11px] text-[#8E9893] shrink-0">{short?'按钮盲':'大盲'}</span>
                     <input
                       type="number"
-                      min={2}
+                      min={short?1:2}
                       max={10000}
-                      aria-label="自定义大盲"
+                      aria-label={short?'按钮盲':'自定义大盲'}
                       value={customBb}
                       onChange={(e) => setCustomBb(Number(e.target.value))}
                       className="font-mono-num w-full bg-transparent text-right text-xs text-[#E8CF96] focus:outline-none"
@@ -695,7 +710,7 @@ export function TitleScreen({
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#8D9792]">
                       <span className="font-mono-num">
-                        盲注 {room.smallBlind}/{room.bigBlind}
+                        {stakes(room)}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono-num">
@@ -770,7 +785,7 @@ export function TitleScreen({
       <SeatEntryModal
         open={Boolean(pendingSeatRoom)}
         roomId={pendingSeatRoom?.roomId ?? 'CLUB01'}
-        tableName={pendingSeatRoom?.tableName ?? '私人牌桌'}
+        tableName={(pendingSeatRoom?.tableName ?? '私人牌桌')+rooms.filter(r=>r.roomId===pendingSeatRoom?.roomId).map(r=>' · '+stakes(r)).join('')}
         initialName={initialName || profile?.displayName || ''}
         initialAvatar={profile ? sanitizeAvatar(profile.avatar || avatar) : avatar}
         isAuthenticated={Boolean(profile)}

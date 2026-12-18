@@ -4,6 +4,9 @@
   </a>
 </p>
 
+> Classic Hold’em (52 cards, blinds) is the default. Short Deck uses 36 cards (6–A), an ante of 10 and an extra live button blind of 10. Flush beats full house, A6789 is the lowest straight, maximum 14 players. Hosts can stop auto-deal and switch between hands. The 169-cell examples describe classic play. The 81-cell short-deck strategy is an estimate. [开发与验证报告](docs/DUAL_MODE.zh-CN.md)
+
+
 <div align="center">
 
 <p>

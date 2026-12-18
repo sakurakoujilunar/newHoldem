@@ -1,3 +1,4 @@
+import { stakes } from '../shared/rules';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Bookmark, Loader2, LogOut, X } from 'lucide-react';
 import {
@@ -25,6 +26,7 @@ export interface HandReviewFetchResult {
 export interface SessionReviewFetchResult {
   ok: boolean;
   summary?: SessionReviewSummary;
+  summaries?: Record<string, SessionReviewSummary>;
   reportsByHand?: Record<number, HandReviewReport>;
   error?: string;
 }
@@ -83,6 +85,7 @@ export function HandReviewModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [baseSummary, setBaseSummary] = useState<SessionReviewSummary | null>(null);
+  const [summaries, setSummaries] = useState<Record<string, SessionReviewSummary>>({});
   const [reportsByHand, setReportsByHand] = useState<Record<number, HandReviewReport>>({});
   const [selectedHandNumber, setSelectedHandNumber] = useState<number | null>(initialHandNumber);
   const [handListMode, setHandListMode] = useState<HandListMode>('all');
@@ -114,6 +117,7 @@ export function HandReviewModal({
         return;
       }
       setBaseSummary(res.summary);
+      setSummaries(res.summaries ?? {});
       setReportsByHand(res.reportsByHand);
       const targetHand =
         initialHandNumber && res.reportsByHand[initialHandNumber]
@@ -142,15 +146,17 @@ export function HandReviewModal({
   // Live-recompute summary when user toggles bookmarks inside the modal (0ms latency)
   const summary = useMemo<SessionReviewSummary | null>(() => {
     if (!baseSummary) return null;
-    const allReports = Object.values(reportsByHand);
+    const selected = reportsByHand[selectedHandNumber ?? baseSummary.defaultSelectedHandNumber ?? -1];
+    const group = summaries[selected?.ruleSetId ?? 'standard-v1'] ?? baseSummary;
+    const allReports = Object.values(reportsByHand).filter((r) => r.ruleSetId === selected?.ruleSetId);
     if (allReports.length === 0) return baseSummary;
     return buildSessionReviewSummary({
       reports: allReports,
       bookmarkedHandNumbers: bookmarkedHands,
-      vpipPct: baseSummary.vpipPct,
-      pfrPct: baseSummary.pfrPct,
+      vpipPct: group.vpipPct,
+      pfrPct: group.pfrPct,
     });
-  }, [baseSummary, reportsByHand, bookmarkedHands]);
+  }, [baseSummary, reportsByHand, bookmarkedHands,selectedHandNumber,summaries]);
 
   if (!open) return null;
 
@@ -246,28 +252,43 @@ export function HandReviewModal({
             <h2 className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F5F2EB]">
               {mode === 'leaving' ? '本场收官复盘' : '本场牌局复盘'}
             </h2>
+            {['standard-v1', 'shortdeck-v1'].map((id) => {
+              const hand = Object.values(reportsByHand).find((r) => r.ruleSetId === id);
+              return (
+                hand && (
+                  <button
+                    key={id}
+                    className={report?.ruleSetId === id ? 'text-[#D4A853] text-xs' : 'text-white/60 text-xs'}
+                    onClick={() => setSelectedHandNumber(hand.handNumber)}
+                  >
+                    {stakes(report?.ruleSetId === id ? report : hand)}
+                  </button>
+                )
+              );
+            })}
             {summary && (
               <div className="flex flex-wrap items-baseline gap-2 text-xs text-[#7E8883]">
-                <span className="font-mono-num text-[#E8CF96]">
-                  共 {summary.totalHands} 手
+                <span className="font-mono-num text-[#E8CF96]">共 {summary.totalHands} 手</span>
+                <span aria-hidden="true" className="text-white/20">
+                  ·
                 </span>
-                <span aria-hidden="true" className="text-white/20">·</span>
                 <span className={`font-mono-num font-semibold ${sessionNetTone}`}>
                   {summary.netChips >= 0
                     ? `+${summary.netChips.toLocaleString()}`
                     : summary.netChips.toLocaleString()}
-                  （{summary.netBB >= 0 ? `+${summary.netBB}` : summary.netBB} BB）
+                  （{summary.netBB >= 0 ? `+${summary.netBB}` : summary.netBB}{' '}
+                  {report?.ruleSetId === 'shortdeck-v1' ? '按钮盲' : 'BB'}）
                 </span>
-                <span aria-hidden="true" className="text-white/20">·</span>
-                <span className="font-mono-num text-[#9AA5A0]">
-                  胜率 {summary.winRatePct}%
+                <span aria-hidden="true" className="text-white/20">
+                  ·
                 </span>
+                <span className="font-mono-num text-[#9AA5A0]">胜率 {summary.winRatePct}%</span>
                 {summary.bookmarkedCount > 0 && (
                   <>
-                    <span aria-hidden="true" className="text-white/20">·</span>
-                    <span className="font-mono-num text-[#D4A853]">
-                      已标记 {summary.bookmarkedCount} 手
+                    <span aria-hidden="true" className="text-white/20">
+                      ·
                     </span>
+                    <span className="font-mono-num text-[#D4A853]">已标记 {summary.bookmarkedCount} 手</span>
                   </>
                 )}
               </div>
@@ -311,7 +332,8 @@ export function HandReviewModal({
                       : summary.netChips.toLocaleString()}
                   </div>
                   <div className="mt-1 font-mono-num text-[11px] text-[#7D8782]">
-                    {summary.netBB >= 0 ? `+${summary.netBB}` : summary.netBB} BB
+                    {summary.netBB >= 0 ? `+${summary.netBB}` : summary.netBB}{' '}
+                    {report?.ruleSetId === 'shortdeck-v1' ? '按钮盲' : 'BB'}
                   </div>
                 </div>
 
@@ -352,6 +374,7 @@ export function HandReviewModal({
 
               {/* Section 2: Unboxed Interactive Session P&L Curve */}
               <SessionPnlChart
+                short={report?.ruleSetId === 'shortdeck-v1'}
                 points={summary.pnlSeries}
                 selectedHandNumber={activeHandNumber}
                 onSelectHand={(hn) => handleSelectHand(hn, true)}
@@ -442,11 +465,7 @@ export function HandReviewModal({
                         onClick={() => handleSelectHand(item.handNumber, false)}
                         className={`group flex items-center justify-between gap-3 border-b border-white/[0.08] px-3 py-2.5 text-left transition-colors cursor-pointer ${
                           idx % 2 === 1 ? 'sm:border-l sm:border-white/[0.08]' : ''
-                        } ${
-                          isSelected
-                            ? 'bg-[#D4A853]/[0.08]'
-                            : 'hover:bg-white/[0.025]'
-                        }`}
+                        } ${isSelected ? 'bg-[#D4A853]/[0.08]' : 'hover:bg-white/[0.025]'}`}
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -480,7 +499,7 @@ export function HandReviewModal({
                           <div className="truncate text-[11px] text-[#9AA5A0]">
                             {item.reasonLabels.length > 0
                               ? item.reasonLabels.join(' · ')
-                              : item.heroFinalHandName ?? '常规对局'}
+                              : (item.heroFinalHandName ?? '常规对局')}
                           </div>
                         </div>
 
@@ -509,24 +528,29 @@ export function HandReviewModal({
                           <span className="font-mono-num font-semibold text-[#D4A853]">
                             第 {report.handNumber} 局详情
                           </span>
-                          <span aria-hidden="true" className="text-white/20">·</span>
+                          <span aria-hidden="true" className="text-white/20">
+                            ·
+                          </span>
                           <span className={`font-semibold ${outcomeTone}`}>{outcomeLabel}</span>
                           <span className={`font-mono-num font-semibold ${outcomeTone}`}>
                             {report.netChips >= 0 ? `+${report.netChips}` : report.netChips}（
-                            {report.netBB >= 0 ? `+${report.netBB}` : report.netBB} BB）
+                            {report.netBB >= 0 ? `+${report.netBB}` : report.netBB}{' '}
+                            {report?.ruleSetId === 'shortdeck-v1' ? '按钮盲' : 'BB'}）
                           </span>
-                          <span aria-hidden="true" className="text-white/20">·</span>
+                          <span aria-hidden="true" className="text-white/20">
+                            ·
+                          </span>
                           <span className="font-mono-num">位置 {report.heroPosition}</span>
-                          <span aria-hidden="true" className="text-white/20">·</span>
+                          <span aria-hidden="true" className="text-white/20">
+                            ·
+                          </span>
                           <span className="font-mono-num">底池 {report.pot.toLocaleString()}</span>
                         </div>
 
                         <h3 className="font-display text-lg font-bold leading-snug text-[#F5F2EB]">
                           {report.headline}
                         </h3>
-                        <p className="text-xs leading-relaxed text-[#9DA7A2]">
-                          {report.overallSummary}
-                        </p>
+                        <p className="text-xs leading-relaxed text-[#9DA7A2]">{report.overallSummary}</p>
 
                         {onToggleBookmark && (
                           <div className="pt-1">
@@ -560,11 +584,7 @@ export function HandReviewModal({
                             </div>
                             <div className="flex items-center gap-1.5">
                               {report.heroHoleCards.map((c, idx) => (
-                                <PlayingCard
-                                  key={`hero-${c.suit}-${c.rank}-${idx}`}
-                                  card={c}
-                                  size="md"
-                                />
+                                <PlayingCard key={`hero-${c.suit}-${c.rank}-${idx}`} card={c} size="md" />
                               ))}
                             </div>
                           </div>
@@ -575,11 +595,7 @@ export function HandReviewModal({
                             <div className="text-[11px] text-[#7E8883]">公共牌</div>
                             <div className="flex items-center gap-1.5">
                               {report.communityCards.map((c, idx) => (
-                                <PlayingCard
-                                  key={`board-${c.suit}-${c.rank}-${idx}`}
-                                  card={c}
-                                  size="md"
-                                />
+                                <PlayingCard key={`board-${c.suit}-${c.rank}-${idx}`} card={c} size="md" />
                               ))}
                             </div>
                           </div>
@@ -675,7 +691,7 @@ export function HandReviewModal({
                             : 'border-transparent text-[#8B9590] hover:text-white'
                         }`}
                       >
-                        GTO 策略矩阵 (13×13)
+                        {report.ruleSetId === 'shortdeck-v1' ? '短牌参考矩阵 (9×9)' : '长牌参考矩阵 (13×13)'}
                       </button>
                       <button
                         type="button"
@@ -735,9 +751,7 @@ export function HandReviewModal({
                             {/* Street Header */}
                             <div className="flex flex-wrap items-baseline justify-between gap-2">
                               <div className="flex flex-wrap items-baseline gap-2.5">
-                                <span className="text-xs font-semibold text-[#D4A853]">
-                                  {st.streetLabel}
-                                </span>
+                                <span className="text-xs font-semibold text-[#D4A853]">{st.streetLabel}</span>
                                 <span className="text-[11px] text-[#9AA5A0]">{st.boardSummary}</span>
                               </div>
                               <div className="font-mono-num text-[11px] text-[#7D8782]">
@@ -752,9 +766,7 @@ export function HandReviewModal({
                                   <div
                                     key={`${st.street}-${ev.step}-${ev.actorId}`}
                                     className={`flex items-center justify-between gap-3 py-1.5 px-1.5 text-xs ${
-                                      ev.isHero
-                                        ? 'bg-[#D4A853]/[0.06] text-[#F3F1EC]'
-                                        : 'text-[#9AA5A0]'
+                                      ev.isHero ? 'bg-[#D4A853]/[0.06] text-[#F3F1EC]' : 'text-[#9AA5A0]'
                                     }`}
                                   >
                                     <div className="flex items-center gap-2 min-w-0">
@@ -774,9 +786,7 @@ export function HandReviewModal({
                                         {ev.actorName}
                                         {ev.isHero ? '（你）' : ''}
                                       </span>
-                                      <span className="font-medium text-[#F3F1EC]">
-                                        {ev.actionLabel}
-                                      </span>
+                                      <span className="font-medium text-[#F3F1EC]">{ev.actionLabel}</span>
                                     </div>
                                     <span className="font-mono-num text-[11px] text-[#7D8782] shrink-0">
                                       底池 {ev.potAfter.toLocaleString()}
@@ -808,22 +818,28 @@ export function HandReviewModal({
                                             className={`h-1.5 w-1.5 rounded-full ${VERDICT_DOT_CLASS[dec.verdict]}`}
                                             aria-hidden="true"
                                           />
-                                          <span className={`font-semibold ${VERDICT_TEXT_CLASS[dec.verdict]}`}>
+                                          <span
+                                            className={`font-semibold ${VERDICT_TEXT_CLASS[dec.verdict]}`}
+                                          >
                                             {dec.verdictLabel}
                                           </span>
-                                          <span aria-hidden="true" className="text-white/20">·</span>
+                                          <span aria-hidden="true" className="text-white/20">
+                                            ·
+                                          </span>
                                           <span className="text-[#F3F1EC]">
                                             实际：{dec.actualActionLabel}
                                           </span>
-                                          <span aria-hidden="true" className="text-white/25">→</span>
-                                          <span className="text-[#9AA5A0]">
-                                            参考：{dec.recommendedLabel}
+                                          <span aria-hidden="true" className="text-white/25">
+                                            →
                                           </span>
-                                          <span aria-hidden="true" className="text-white/20">·</span>
+                                          <span className="text-[#9AA5A0]">参考：{dec.recommendedLabel}</span>
+                                          <span aria-hidden="true" className="text-white/20">
+                                            ·
+                                          </span>
                                           <span
                                             className={`font-mono-num text-[11px] font-semibold ${EV_GRADE_TEXT_CLASS[quickWb.evGrade]}`}
                                           >
-                                            EV {quickWb.evLossBB > 0 ? `-${quickWb.evLossBB.toFixed(2)}` : '0.00'} BB（{quickWb.evGradeLabel}）
+                                            偏差评级 · {quickWb.evGradeLabel}
                                           </span>
                                         </div>
 
@@ -835,10 +851,14 @@ export function HandReviewModal({
                                           >
                                             查看矩阵 →
                                           </button>
-                                          <span aria-hidden="true" className="text-white/15">|</span>
+                                          <span aria-hidden="true" className="text-white/15">
+                                            |
+                                          </span>
                                           <button
                                             type="button"
-                                            onClick={() => handleOpenDecisionInWorkbench(dec.step, 'nodelock')}
+                                            onClick={() =>
+                                              handleOpenDecisionInWorkbench(dec.step, 'nodelock')
+                                            }
                                             className="cursor-pointer text-[#8CC9AA] hover:text-white transition-colors"
                                           >
                                             剥削推演 →
@@ -849,7 +869,7 @@ export function HandReviewModal({
                                       {/* Inline Math Metrics */}
                                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-num text-[11px] text-[#7E8883]">
                                         <span>
-                                          前底池{' '}
+                                          可争夺底池{' '}
                                           <strong className="font-medium text-[#D2DCD7]">
                                             {dec.evidence.potBefore.toLocaleString()}
                                           </strong>
@@ -872,7 +892,7 @@ export function HandReviewModal({
                                         )}
                                         {dec.evidence.estimatedEquityPct !== null && (
                                           <span>
-                                            估算胜率{' '}
+                                            底池权益{' '}
                                             <strong className="font-medium text-[#E8CF96]">
                                               {dec.evidence.estimatedEquityPct}%
                                             </strong>
@@ -888,9 +908,9 @@ export function HandReviewModal({
                                         )}
                                         {dec.evidence.preflopMix && (
                                           <span>
-                                            参考频次 加注 {dec.evidence.preflopMix.raise}% / 跟注{' '}
-                                            {dec.evidence.preflopMix.call}% / 弃牌{' '}
-                                            {dec.evidence.preflopMix.fold}%
+                                            参考频次 加注 {dec.evidence.preflopMix.raise.toFixed(1)}% / 跟注{' '}
+                                            {dec.evidence.preflopMix.call.toFixed(1)}% / 弃牌{' '}
+                                            {dec.evidence.preflopMix.fold.toFixed(1)}%
                                           </span>
                                         )}
                                         <span>
@@ -901,9 +921,7 @@ export function HandReviewModal({
                                         </span>
                                       </div>
 
-                                      <p className="text-xs leading-relaxed text-[#C6D0CB]">
-                                        {dec.analysis}
-                                      </p>
+                                      <p className="text-xs leading-relaxed text-[#C6D0CB]">{dec.analysis}</p>
                                       <p className="text-xs leading-relaxed text-[#E8CF96]">
                                         思路建议：{dec.suggestion}
                                       </p>
@@ -923,9 +941,7 @@ export function HandReviewModal({
                     <GtoSpotInspector
                       report={report}
                       roomId={roomId}
-                      sessionProfileContext={
-                        report.sessionProfileContext ?? summary.sessionProfileContext
-                      }
+                      sessionProfileContext={report.sessionProfileContext ?? summary.sessionProfileContext}
                       viewMode={detailTab}
                       selectedStep={selectedDecisionStep}
                       onSelectStep={setSelectedDecisionStep}
@@ -940,14 +956,12 @@ export function HandReviewModal({
                   >
                     <div className="flex flex-wrap items-baseline gap-2">
                       <span className="text-xs font-semibold text-[#D4A853]">延伸要点</span>
-                      <span aria-hidden="true" className="text-white/20">·</span>
-                      <h4 className="text-xs font-semibold text-[#F3F1EC]">
-                        {report.teaching.topic}
-                      </h4>
+                      <span aria-hidden="true" className="text-white/20">
+                        ·
+                      </span>
+                      <h4 className="text-xs font-semibold text-[#F3F1EC]">{report.teaching.topic}</h4>
                     </div>
-                    <p className="text-xs leading-relaxed text-[#C6D0CB]">
-                      {report.teaching.principle}
-                    </p>
+                    <p className="text-xs leading-relaxed text-[#C6D0CB]">{report.teaching.principle}</p>
                     <div className="rounded border border-white/[0.08] bg-[#090B0C] px-3.5 py-2 font-mono-num text-[11px] text-[#E8CF96]">
                       {report.teaching.formulaOrRule}
                     </div>
@@ -968,9 +982,7 @@ export function HandReviewModal({
                     className="border-t border-white/[0.08] pt-5 space-y-4"
                   >
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-[#EAE6DC]">
-                        本场牌桌画像与对手观察
-                      </h3>
+                      <h3 className="text-xs font-semibold text-[#EAE6DC]">本场牌桌画像与对手观察</h3>
                       <span className="text-[11px] text-[#7E8883]">同步自本场行动统计</span>
                     </div>
 
@@ -982,8 +994,8 @@ export function HandReviewModal({
                             {summary.sessionProfileContext.heroTableImage.archetypeLabel}
                           </span>
                           <span className="font-mono-num text-[11px] text-[#7D8782]">
-                            样本 {summary.sessionProfileContext.heroTableImage.handsObserved} 局 ·
-                            置信 {summary.sessionProfileContext.heroTableImage.confidencePct}%
+                            样本 {summary.sessionProfileContext.heroTableImage.handsObserved} 局 · 置信{' '}
+                            {summary.sessionProfileContext.heroTableImage.confidencePct}%
                           </span>
                         </div>
                         <p className="text-xs leading-relaxed text-[#C6D0CB]">
@@ -1014,12 +1026,10 @@ export function HandReviewModal({
                               </span>
                             </div>
                             <div className="font-mono-num text-[11px] text-[#7E8883]">
-                              VPIP {opp.vpipPct}% · PFR {opp.pfrPct}% · 弃牌 {opp.foldToBetPct}% ·
-                              AF {opp.aggressionFactor}
+                              VPIP {opp.vpipPct}% · PFR {opp.pfrPct}% · 弃牌 {opp.foldToBetPct}% · AF{' '}
+                              {opp.aggressionFactor}
                             </div>
-                            <p className="text-xs leading-relaxed text-[#B4C4D2]">
-                              {opp.exploitativeAdvice}
-                            </p>
+                            <p className="text-xs leading-relaxed text-[#B4C4D2]">{opp.exploitativeAdvice}</p>
                           </div>
                         ))}
                       </div>
@@ -1032,9 +1042,7 @@ export function HandReviewModal({
 
         {/* Editorial Footer (aligned to DESIGN.md: quiet note left, tertiary link -> secondary hairline -> primary brass right) */}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] bg-[#090B0C] px-5 py-3.5 sm:px-6">
-          <span className="text-[11px] text-[#76807B]">
-            本场记录已同步至个人中心打法画像
-          </span>
+          <span className="text-[11px] text-[#76807B]">本场记录已同步至个人中心打法画像</span>
           <div className="flex items-center gap-3">
             {onOpenPersonalInsights && (
               <button

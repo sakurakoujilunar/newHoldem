@@ -49,7 +49,7 @@ export function computeHandRecordSignature(record: HandReplayRecord): string {
   const playersSig = record.players
     .map((p) => `${p.id}:${p.revealed ? 1 : 0}:${p.holeCards ? p.holeCards.length : 0}`)
     .join(',');
-  return `${record.handNumber}|${record.timestamp}|${record.pot}|${record.communityCards.length}|${record.actions.length}|${record.winners.length}|${playersSig}`;
+  return `${record.ruleSetId ?? 'standard-v1'}|${record.rulesRevision ?? 0}|${record.handNumber}|${record.timestamp}|${record.pot}|${record.communityCards.length}|${record.actions.length}|${record.winners.length}|${playersSig}`;
 }
 
 /**

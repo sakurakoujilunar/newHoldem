@@ -1,0 +1,9 @@
+(node:33944) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+Velvet Hold'em server running on http://127.0.0.1:31847
+concurrent room and rejected requests [ '仅房主可以切换玩法' ] [ '规则版本已过期，请刷新', '请等结算完成并暂停自动开局', '请等结算完成并暂停自动开局', '当前牌局或规则已变化，请刷新' ]
+joined PKPQRH
+1 standard-v1 0 30
+2 shortdeck-v1 1 30
+3 standard-v1 0 30
+verified 81 cells 3 1

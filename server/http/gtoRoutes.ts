@@ -61,7 +61,11 @@ export function registerGtoAndPersonaRoutes(deps: RegisterGtoRoutesDeps): void {
       });
       return;
     }
-    const rawBody = (req.body ?? {}) as GtoCoachRequest;
+    const rawBody = { ...req.body } as GtoCoachRequest;
+    if (typeof rawBody.roomId === 'string') {
+      const state = getRoom(normalizeRoomId(rawBody.roomId))?.state;
+      if (state) rawBody.ruleSetId = state.ruleSetId;
+    }
     let opponentRead = rawBody.opponentRead ?? null;
     let exploitPlan = rawBody.exploitPlan ?? null;
     if (rawBody.roomId && rawBody.opponentId) {
@@ -97,6 +101,15 @@ export function registerGtoAndPersonaRoutes(deps: RegisterGtoRoutesDeps): void {
     }
     const roomId = typeof req.body?.roomId === 'string' ? normalizeRoomId(req.body.roomId) : '';
     const ctx = roomId ? getRoom(roomId) ?? null : null;
+    const request = req.body?.spotRequest ?? req.body;
+    const snapshot = ctx?.state.handHistory.find((h) => h.handNumber === request?.handNumber);
+    if (
+      request?.ruleSetId === 'shortdeck-v1' ||
+      (snapshot?.ruleSetId ?? ctx?.state.ruleSetId) === 'shortdeck-v1'
+    ) {
+      res.status(422).json({ ok: false, error: '短牌请使用本地 9×9 参考矩阵' });
+      return;
+    }
     const result = await solveGtoSpotServer(req.body, {
       profiler: ctx?.opponentProfiler ?? null,
     });
@@ -124,6 +137,15 @@ export function registerGtoAndPersonaRoutes(deps: RegisterGtoRoutesDeps): void {
         ? normalizeRoomId(req.body.spotRequest.roomId)
         : '';
     const ctx = roomId ? getRoom(roomId) ?? null : null;
+    const request = req.body?.spotRequest ?? req.body;
+    const snapshot = ctx?.state.handHistory.find((h) => h.handNumber === request?.handNumber);
+    if (
+      request?.ruleSetId === 'shortdeck-v1' ||
+      (snapshot?.ruleSetId ?? ctx?.state.ruleSetId) === 'shortdeck-v1'
+    ) {
+      res.status(422).json({ ok: false, error: '短牌请使用本地 9×9 参考矩阵' });
+      return;
+    }
     const result = await solveNodeLockServer(req.body, {
       profiler: ctx?.opponentProfiler ?? null,
     });
@@ -188,6 +210,7 @@ export function registerGtoAndPersonaRoutes(deps: RegisterGtoRoutesDeps): void {
 
     const heroHands = ctx.state.handHistory.filter(
       (h) =>
+        (h.ruleSetId ?? 'standard-v1') === 'standard-v1' &&
         h.players.some((pl) => pl.id === playerId) &&
         (!requestedSet || requestedSet.size === 0 || requestedSet.has(h.handNumber))
     );

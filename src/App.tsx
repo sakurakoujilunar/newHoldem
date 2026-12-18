@@ -263,10 +263,18 @@ export default function App() {
     document.body.dataset.state = screen;
   }, [screen]);
 
+  const snapshot = useRef<ClientTableView | null>(null);
+  snapshot.current = table;
   const sendWs = useCallback((msg: ClientWsMessage) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
+      ws.send(
+        JSON.stringify({
+          rulesRevision: snapshot.current?.rulesRevision,
+          handNumber: snapshot.current?.handNumber,
+          ...msg,
+        })
+      );
     }
   }, []);
 
@@ -425,6 +433,10 @@ export default function App() {
         } else if (msg.type === "leaderboard_update") {
           setLeaderboard(msg.entries);
         } else if (msg.type === "table_state") {
+          if (msg.state.ruleSetId && !["standard-v1", "shortdeck-v1"].includes(msg.state.ruleSetId)) {
+            setErrorMsg("未知玩法，请升级客户端");
+            return;
+          }
           setTable((prev) =>
             applyIncomingTableState(prev, msg.state, msg.handHistorySync),
           );
@@ -885,6 +897,7 @@ export default function App() {
     async (params: {
       tableName: string;
       roomId?: string;
+      ruleSetId?: import("./shared/rules").RuleSetId;
       smallBlind: number;
       bigBlind: number;
       startingChips: number;
@@ -923,7 +936,7 @@ export default function App() {
         return null;
       }
     },
-    [playerId, seatSecret],
+    [playerId, seatSecret]
   );
 
   const handleDeleteRoom = useCallback(
@@ -1272,6 +1285,7 @@ export default function App() {
             onOpenPersonalInsights={() => handleOpenPersonalCenter("insights")}
             onFetchSessionReview={handleFetchSessionReview}
             onLeaveRoom={handleLeaveRoom}
+            onSwitchRules={(ruleSetId)=>sendWs({type:'switch_rules',ruleSetId,rulesRevision:table.rulesRevision??0})}
             onStartHand={() => sendWs({ type: "start_hand" })}
             onRevealCards={handleRevealCards}
             onToggleAutoNext={(enabled) =>
@@ -1374,7 +1388,7 @@ export default function App() {
         onSuccess={handleEmailAuthSuccess}
       />
 
-      <HandRankingsModal
+      <HandRankingsModal short={table?.ruleSetId==='shortdeck-v1'}
         open={rankingsOpen}
         initialTab={rankingsTab}
         onClose={() => setRankingsOpen(false)}

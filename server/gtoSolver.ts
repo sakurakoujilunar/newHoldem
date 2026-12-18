@@ -81,6 +81,12 @@ export function validateSpotRequest(
     return { ok: false, code: 'INVALID_SPOT_STATE', error: '请求体不能为空' };
   }
   const r = raw as Partial<GtoSpotAnalysisRequest>;
+  if (r.ruleSetId !== undefined && r.ruleSetId !== 'standard-v1')
+    return {
+      ok: false,
+      code: 'INVALID_SPOT_STATE',
+      error: '当前求解器仅支持经典长牌，请使用对应玩法本地参考策略',
+    };
   const street = r.street;
   if (street !== 'preflop' && street !== 'flop' && street !== 'turn' && street !== 'river') {
     return { ok: false, code: 'INVALID_SPOT_STATE', error: 'street 必须为 preflop / flop / turn / river' };
@@ -137,12 +143,17 @@ export function validateSpotRequest(
   return {
     ok: true,
     req: {
+      opponentCount: Math.max(1, Math.min(21, Math.floor(Number(r.opponentCount) || 1))),
       roomId: typeof r.roomId === 'string' ? r.roomId.trim().slice(0, 32) : undefined,
       handNumber: Math.max(0, Math.floor(Number(r.handNumber) || 1)),
       decisionStep: Math.max(0, Math.floor(Number(r.decisionStep) || 0)),
       street,
-      heroPosition: typeof r.heroPosition === 'string' && r.heroPosition.trim() ? r.heroPosition.trim().toUpperCase() : 'BTN',
-      villainPosition: typeof r.villainPosition === 'string' ? r.villainPosition.trim().toUpperCase() : undefined,
+      heroPosition:
+        typeof r.heroPosition === 'string' && r.heroPosition.trim()
+          ? r.heroPosition.trim().toUpperCase()
+          : 'BTN',
+      villainPosition:
+        typeof r.villainPosition === 'string' ? r.villainPosition.trim().toUpperCase() : undefined,
       heroHoleCards: holeCards.map((c) => ({ suit: c.suit, rank: Number(c.rank) as Rank })),
       communityCards: communityCards.map((c) => ({ suit: c.suit, rank: Number(c.rank) as Rank })),
       potBeforeChips,
@@ -150,10 +161,22 @@ export function validateSpotRequest(
       effectiveStackChips,
       bigBlind,
       heroActualAction: action,
-      heroActualLabel: typeof r.heroActualLabel === 'string' && r.heroActualLabel.trim() ? r.heroActualLabel.trim().slice(0, 32) : action,
-      heroBetChips: typeof r.heroBetChips === 'number' && Number.isFinite(r.heroBetChips) ? Math.max(0, r.heroBetChips) : undefined,
-      facingRaises: typeof r.facingRaises === 'number' && Number.isFinite(r.facingRaises) ? Math.max(0, Math.min(5, Math.floor(r.facingRaises))) : undefined,
-      facingBetBB: typeof r.facingBetBB === 'number' && Number.isFinite(r.facingBetBB) ? Math.max(0, Math.min(500, r.facingBetBB)) : undefined,
+      heroActualLabel:
+        typeof r.heroActualLabel === 'string' && r.heroActualLabel.trim()
+          ? r.heroActualLabel.trim().slice(0, 32)
+          : action,
+      heroBetChips:
+        typeof r.heroBetChips === 'number' && Number.isFinite(r.heroBetChips)
+          ? Math.max(0, r.heroBetChips)
+          : undefined,
+      facingRaises:
+        typeof r.facingRaises === 'number' && Number.isFinite(r.facingRaises)
+          ? Math.max(0, Math.min(5, Math.floor(r.facingRaises)))
+          : undefined,
+      facingBetBB:
+        typeof r.facingBetBB === 'number' && Number.isFinite(r.facingBetBB)
+          ? Math.max(0, Math.min(500, r.facingBetBB))
+          : undefined,
       isHeadsUp: typeof r.isHeadsUp === 'boolean' ? r.isHeadsUp : undefined,
       heroIsPfa: typeof r.heroIsPfa === 'boolean' ? r.heroIsPfa : undefined,
       allowAsyncSolver: Boolean(r.allowAsyncSolver),
@@ -366,7 +389,7 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
     const mcEq = estimatePostflopEquity({
       holeCards: iso.canonicalHoleCards,
       board: iso.canonicalBoard,
-      opponentCount: 1,
+      opponentCount: req.opponentCount ?? 1,
       villainTightness,
       iterations: 220,
       rng: createSeededRng(seed),
@@ -512,6 +535,8 @@ export async function solveGtoSpotServer(
 
   const cacheKey = [
     'gto:v3',
+    'standard-v1',
+    req.opponentCount ?? 1,
     req.street,
     iso.canonicalBoardKey,
     bucketPotBB(potBB),
@@ -562,12 +587,13 @@ export async function solveGtoSpotServer(
     req.street === 'preflop'
       ? 'Server Preflop Blueprint (6-Max/HU 169 Matrix)'
       : 'Server Monte Carlo + Range/Nut GTO Engine';
-  let exploitabilityPctPot: number | null = req.street === 'preflop' ? 0.15 : 0.95;
-  let iterations: number | null = req.street === 'preflop' ? null : 220;
+  let exploitabilityPctPot: number | null = null;
+  let iterations: number | null =
+    req.street === 'preflop' ? null : req.street === 'river' && req.opponentCount === 1 ? 990 : 220;
   let finalMatrix = baseData.gtoMatrix;
 
   const binPath = (options.texasSolverBin ?? process.env.TEXASSOLVER_BIN ?? '').trim();
-  if (binPath && req.street !== 'preflop' && iso.canonicalBoard.length >= 3) {
+  if (binPath && req.opponentCount === 1 && req.street !== 'preflop' && iso.canonicalBoard.length >= 3) {
     const tsResult = await tryRunTexasSolverBinary({
       binaryPath: binPath,
       potBB,
@@ -578,13 +604,9 @@ export async function solveGtoSpotServer(
     if (tsResult) {
       source = 'texassolver';
       engineLabel = 'TexasSolver DCFR Worker';
-      exploitabilityPctPot = 0.42;
-      iterations = 160;
-      finalMatrix = aggregateConcreteStrategyTo169(
-        baseData.gtoMatrix,
-        tsResult.actions,
-        tsResult.strategy
-      );
+      exploitabilityPctPot = null;
+      iterations = null;
+      finalMatrix = aggregateConcreteStrategyTo169(baseData.gtoMatrix, tsResult.actions, tsResult.strategy);
     }
   }
 
@@ -630,16 +652,7 @@ export async function solveGtoSpotServer(
           ? (raiseAlloc.get(opt.id ?? `raise-${idx}`) ?? heroCell.mix.raise)
           : heroCell.mix[opt.key],
     }));
-    const bestEv = Math.max(...actionOptions.map((o) => o.evBB));
-    const heroOpt =
-      actionOptions.find((o) => o.isHeroAction) ??
-      actionOptions.find((o) => o.key === req.heroActualAction);
-    const heroEv = heroOpt ? heroOpt.evBB : baseData.heroActionEvBB;
-    evLossBB = round2(Math.max(0, bestEv - heroEv));
-    const gradeInfo = classifyEvLossGrade(evLossBB, potBB);
-    evLossPctPot = gradeInfo.pctOfPot;
-    evGrade = gradeInfo.grade;
-    evGradeLabel = gradeInfo.label;
+    // Frequency-only solver results cannot establish action EV.
   }
 
   const resultData: GtoSpotWorkbenchData = {

@@ -102,7 +102,7 @@ export function RangeStrategyMatrix({
               filterMode === 'all' ? 'font-semibold text-[#E8CF96]' : 'text-[#7E8883] hover:text-white'
             }`}
           >
-            全部 169 格
+            全部 {cells.length} 格
           </button>
           <span aria-hidden="true" className="text-white/15">|</span>
           <button
@@ -195,7 +195,7 @@ export function RangeStrategyMatrix({
       {/* 13x13 Canonical Matrix Grid */}
       <div
         className="grid grid-cols-13 gap-[1px] rounded border border-white/[0.08] bg-white/[0.07] p-[1px] select-none"
-        style={{ gridTemplateColumns: 'repeat(13, minmax(0, 1fr))' }}
+        style={{ gridTemplateColumns: `repeat(${Math.sqrt(cells.length)}, minmax(0, 1fr))` }}
         onMouseLeave={() => setHoveredHand(null)}
       >
         {cells.map((cell) => {
@@ -281,7 +281,7 @@ export function RangeStrategyMatrix({
                 activeCell.evBB >= 0 ? 'text-[#8CC9AA]' : 'text-[#E07A7A]'
               }`}
             >
-              EV {activeCell.evBB >= 0 ? `+${activeCell.evBB.toFixed(2)}` : activeCell.evBB.toFixed(2)} BB
+              {activeCell.combos?'参考频率':'组合不可用'}
             </span>
             {mode === 'exploit' && typeof activeCell.deltaRaisePct === 'number' && (
               <span

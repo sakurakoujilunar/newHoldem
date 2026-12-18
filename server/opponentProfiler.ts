@@ -248,6 +248,20 @@ function betaPosterior(
 }
 
 export class SessionOpponentProfiler {
+  private readonly priors;
+  constructor(rule?: import('../src/shared/rules').RuleSetId) {
+    // Heuristic priors for deeper ante pots. Do not carry classic observations over.
+    this.priors =
+      rule === 'shortdeck-v1'
+        ? {
+            ...GTO_PRIORS,
+            vpip: { mean: 0.45, kappa: 12 },
+            pfr: { mean: 0.24, kappa: 12 },
+            limp: { mean: 0.18, kappa: 12 },
+            foldToBet: { mean: 0.34, kappa: 12 },
+          }
+        : GTO_PRIORS;
+  }
   private readonly statsMap = new Map<string, SessionOpponentStats>();
   private readonly priorWarmStarts = new Map<string, PriorWarmStart>();
   private scratch: HandTrackingScratch | null = null;
@@ -272,10 +286,7 @@ export class SessionOpponentProfiler {
    * Optional gentle Bayesian prior warm-start from persisted player behavior stats.
    * Weight is strictly capped (<= 3 pseudo-hands) so live table behavior always takes over quickly.
    */
-  public seedPriorFromBehaviorStats(
-    playerId: string,
-    stats: PlayerBehaviorStats | null | undefined
-  ): void {
+  public seedPriorFromBehaviorStats(playerId: string, stats: PlayerBehaviorStats | null | undefined): void {
     if (!stats || stats.handsPlayed < 8) return;
     const h = Math.max(1, stats.handsPlayed);
     const weight = clamp(stats.handsPlayed / 20, 0.8, 3.0);
@@ -286,11 +297,9 @@ export class SessionOpponentProfiler {
       foldToBetMean:
         stats.foldToBetOpps >= 4
           ? clamp(stats.foldToBetCount / stats.foldToBetOpps, 0.1, 0.85)
-          : GTO_PRIORS.foldToBet.mean,
+          : this.priors.foldToBet.mean,
       cbetMean:
-        stats.cbetOpps >= 4
-          ? clamp(stats.cbetCount / stats.cbetOpps, 0.15, 0.92)
-          : GTO_PRIORS.cbet.mean,
+        stats.cbetOpps >= 4 ? clamp(stats.cbetCount / stats.cbetOpps, 0.15, 0.92) : this.priors.cbet.mean,
       weight,
     });
   }
@@ -298,11 +307,7 @@ export class SessionOpponentProfiler {
   /**
    * Call BEFORE applying `action` to `state` so pre-action pot, currentBet, and street raises are exact.
    */
-  public observeAction(
-    stateBefore: TableState,
-    playerId: string,
-    action: PlayerAction
-  ): void {
+  public observeAction(stateBefore: TableState, playerId: string, action: PlayerAction): void {
     if (stateBefore.phase === 'waiting' || stateBefore.phase === 'showdown') return;
     const player = stateBefore.players.find((p) => p.id === playerId);
     if (!player || !player.inHand) return;
@@ -324,11 +329,7 @@ export class SessionOpponentProfiler {
         stats.threeBetOpps += 1;
       }
 
-      if (
-        streetRaises >= 2 &&
-        scratch.openedIds.has(playerId) &&
-        !scratch.foldTo3BetOppIds.has(playerId)
-      ) {
+      if (streetRaises >= 2 && scratch.openedIds.has(playerId) && !scratch.foldTo3BetOppIds.has(playerId)) {
         scratch.foldTo3BetOppIds.add(playerId);
         stats.foldTo3BetOpps += 1;
         if (action.type === 'fold') {
@@ -368,11 +369,7 @@ export class SessionOpponentProfiler {
 
     // Postflop streets (flop / turn / river)
     if (street === 'flop') {
-      if (
-        !scratch.flopCbetOppDone &&
-        scratch.preflopAggressorId === playerId &&
-        !facingBet
-      ) {
+      if (!scratch.flopCbetOppDone && scratch.preflopAggressorId === playerId && !facingBet) {
         scratch.flopCbetOppDone = true;
         stats.cbetOpps += 1;
         if (action.type === 'raise') {
@@ -467,7 +464,7 @@ export class SessionOpponentProfiler {
           stats.wonAtShowdownHands += 1;
         }
         if (scratch.riverBetIds.has(p.id)) {
-          const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards]);
+          const ev = evaluateBestHand([...p.holeCards, ...stateAfter.communityCards], stateAfter.ruleSetId);
           if (ev.category === 0) {
             stats.showdownBluffsCaught += 1;
           } else if (ev.category >= 2) {
@@ -502,17 +499,17 @@ export class SessionOpponentProfiler {
     const warm = this.priorWarmStarts.get(playerId);
 
     const defaultPosterior: BayesianPosteriorMetrics = {
-      vpipPosterior: warm?.vpipMean ?? GTO_PRIORS.vpip.mean,
-      pfrPosterior: warm?.pfrMean ?? GTO_PRIORS.pfr.mean,
-      limpPosterior: warm?.limpMean ?? GTO_PRIORS.limp.mean,
-      threeBetPosterior: GTO_PRIORS.threeBet.mean,
-      foldTo3BetPosterior: GTO_PRIORS.foldTo3Bet.mean,
-      cbetPosterior: warm?.cbetMean ?? GTO_PRIORS.cbet.mean,
-      foldToCbetPosterior: GTO_PRIORS.foldToCbet.mean,
-      foldToBetPosterior: warm?.foldToBetMean ?? GTO_PRIORS.foldToBet.mean,
-      wtsdPosterior: GTO_PRIORS.wtsd.mean,
-      wsdPosterior: GTO_PRIORS.wsd.mean,
-      turnBarrelPosterior: GTO_PRIORS.turnBarrel.mean,
+      vpipPosterior: warm?.vpipMean ?? this.priors.vpip.mean,
+      pfrPosterior: warm?.pfrMean ?? this.priors.pfr.mean,
+      limpPosterior: warm?.limpMean ?? this.priors.limp.mean,
+      threeBetPosterior: this.priors.threeBet.mean,
+      foldTo3BetPosterior: this.priors.foldTo3Bet.mean,
+      cbetPosterior: warm?.cbetMean ?? this.priors.cbet.mean,
+      foldToCbetPosterior: this.priors.foldToCbet.mean,
+      foldToBetPosterior: warm?.foldToBetMean ?? this.priors.foldToBet.mean,
+      wtsdPosterior: this.priors.wtsd.mean,
+      wsdPosterior: this.priors.wsd.mean,
+      turnBarrelPosterior: this.priors.turnBarrel.mean,
     };
 
     if (!s || s.handsObserved < 2) {
@@ -547,33 +544,81 @@ export class SessionOpponentProfiler {
     const rnrSafetyLambda = Number(clamp(0.72 + (hands / (hands + 14)) * 0.23, 0.72, 0.95).toFixed(2));
 
     const vpipPrior = warm
-      ? (GTO_PRIORS.vpip.mean * 3 + warm.vpipMean * warm.weight) / (3 + warm.weight)
-      : GTO_PRIORS.vpip.mean;
+      ? (this.priors.vpip.mean * 3 + warm.vpipMean * warm.weight) / (3 + warm.weight)
+      : this.priors.vpip.mean;
     const pfrPrior = warm
-      ? (GTO_PRIORS.pfr.mean * 3 + warm.pfrMean * warm.weight) / (3 + warm.weight)
-      : GTO_PRIORS.pfr.mean;
+      ? (this.priors.pfr.mean * 3 + warm.pfrMean * warm.weight) / (3 + warm.weight)
+      : this.priors.pfr.mean;
     const limpPrior = warm
-      ? (GTO_PRIORS.limp.mean * 3 + warm.limpMean * warm.weight) / (3 + warm.weight)
-      : GTO_PRIORS.limp.mean;
+      ? (this.priors.limp.mean * 3 + warm.limpMean * warm.weight) / (3 + warm.weight)
+      : this.priors.limp.mean;
     const foldToBetPrior = warm
-      ? (GTO_PRIORS.foldToBet.mean * 3 + warm.foldToBetMean * warm.weight) / (3 + warm.weight)
-      : GTO_PRIORS.foldToBet.mean;
+      ? (this.priors.foldToBet.mean * 3 + warm.foldToBetMean * warm.weight) / (3 + warm.weight)
+      : this.priors.foldToBet.mean;
     const cbetPrior = warm
-      ? (GTO_PRIORS.cbet.mean * 3 + warm.cbetMean * warm.weight) / (3 + warm.weight)
-      : GTO_PRIORS.cbet.mean;
+      ? (this.priors.cbet.mean * 3 + warm.cbetMean * warm.weight) / (3 + warm.weight)
+      : this.priors.cbet.mean;
 
     const posterior: BayesianPosteriorMetrics = {
-      vpipPosterior: Number(betaPosterior(s.vpipHands, hands, vpipPrior, GTO_PRIORS.vpip.kappa).toFixed(3)),
-      pfrPosterior: Number(betaPosterior(s.pfrHands, hands, pfrPrior, GTO_PRIORS.pfr.kappa).toFixed(3)),
-      limpPosterior: Number(betaPosterior(s.limpHands, hands, limpPrior, GTO_PRIORS.limp.kappa).toFixed(3)),
-      threeBetPosterior: Number(betaPosterior(s.threeBetCount, s.threeBetOpps, GTO_PRIORS.threeBet.mean, GTO_PRIORS.threeBet.kappa).toFixed(3)),
-      foldTo3BetPosterior: Number(betaPosterior(s.foldTo3BetCount, s.foldTo3BetOpps, GTO_PRIORS.foldTo3Bet.mean, GTO_PRIORS.foldTo3Bet.kappa).toFixed(3)),
-      cbetPosterior: Number(betaPosterior(s.cbetCount, s.cbetOpps, cbetPrior, GTO_PRIORS.cbet.kappa).toFixed(3)),
-      foldToCbetPosterior: Number(betaPosterior(s.foldToCbetCount, s.foldToCbetOpps, GTO_PRIORS.foldToCbet.mean, GTO_PRIORS.foldToCbet.kappa).toFixed(3)),
-      foldToBetPosterior: Number(betaPosterior(s.foldToBetCount, s.foldToBetOpps, foldToBetPrior, GTO_PRIORS.foldToBet.kappa).toFixed(3)),
-      wtsdPosterior: Number(betaPosterior(s.showdownHands, Math.max(1, s.sawFlopHands), GTO_PRIORS.wtsd.mean, GTO_PRIORS.wtsd.kappa).toFixed(3)),
-      wsdPosterior: Number(betaPosterior(s.wonAtShowdownHands, s.showdownHands, GTO_PRIORS.wsd.mean, GTO_PRIORS.wsd.kappa).toFixed(3)),
-      turnBarrelPosterior: Number(betaPosterior(s.turnBarrelCount, s.turnBarrelOpps, GTO_PRIORS.turnBarrel.mean, GTO_PRIORS.turnBarrel.kappa).toFixed(3)),
+      vpipPosterior: Number(betaPosterior(s.vpipHands, hands, vpipPrior, this.priors.vpip.kappa).toFixed(3)),
+      pfrPosterior: Number(betaPosterior(s.pfrHands, hands, pfrPrior, this.priors.pfr.kappa).toFixed(3)),
+      limpPosterior: Number(betaPosterior(s.limpHands, hands, limpPrior, this.priors.limp.kappa).toFixed(3)),
+      threeBetPosterior: Number(
+        betaPosterior(
+          s.threeBetCount,
+          s.threeBetOpps,
+          this.priors.threeBet.mean,
+          this.priors.threeBet.kappa
+        ).toFixed(3)
+      ),
+      foldTo3BetPosterior: Number(
+        betaPosterior(
+          s.foldTo3BetCount,
+          s.foldTo3BetOpps,
+          this.priors.foldTo3Bet.mean,
+          this.priors.foldTo3Bet.kappa
+        ).toFixed(3)
+      ),
+      cbetPosterior: Number(
+        betaPosterior(s.cbetCount, s.cbetOpps, cbetPrior, this.priors.cbet.kappa).toFixed(3)
+      ),
+      foldToCbetPosterior: Number(
+        betaPosterior(
+          s.foldToCbetCount,
+          s.foldToCbetOpps,
+          this.priors.foldToCbet.mean,
+          this.priors.foldToCbet.kappa
+        ).toFixed(3)
+      ),
+      foldToBetPosterior: Number(
+        betaPosterior(s.foldToBetCount, s.foldToBetOpps, foldToBetPrior, this.priors.foldToBet.kappa).toFixed(
+          3
+        )
+      ),
+      wtsdPosterior: Number(
+        betaPosterior(
+          s.showdownHands,
+          Math.max(1, s.sawFlopHands),
+          this.priors.wtsd.mean,
+          this.priors.wtsd.kappa
+        ).toFixed(3)
+      ),
+      wsdPosterior: Number(
+        betaPosterior(
+          s.wonAtShowdownHands,
+          s.showdownHands,
+          this.priors.wsd.mean,
+          this.priors.wsd.kappa
+        ).toFixed(3)
+      ),
+      turnBarrelPosterior: Number(
+        betaPosterior(
+          s.turnBarrelCount,
+          s.turnBarrelOpps,
+          this.priors.turnBarrel.mean,
+          this.priors.turnBarrel.kappa
+        ).toFixed(3)
+      ),
     };
 
     // Raw observed rates for fast-adaptation HUD display & archetype thresholds
@@ -581,7 +626,8 @@ export class SessionOpponentProfiler {
     const pfrRate = s.pfrHands / hands;
     const limpRate = s.limpHands / hands;
     const threeBetRate = s.threeBetOpps >= 2 ? s.threeBetCount / s.threeBetOpps : posterior.threeBetPosterior;
-    const foldTo3BetRate = s.foldTo3BetOpps >= 2 ? s.foldTo3BetCount / s.foldTo3BetOpps : posterior.foldTo3BetPosterior;
+    const foldTo3BetRate =
+      s.foldTo3BetOpps >= 2 ? s.foldTo3BetCount / s.foldTo3BetOpps : posterior.foldTo3BetPosterior;
     const foldToBetRate =
       s.foldToBetOpps >= 2 ? s.foldToBetCount / s.foldToBetOpps : posterior.foldToBetPosterior;
     const cbetRate = s.cbetOpps >= 2 ? s.cbetCount / s.cbetOpps : posterior.cbetPosterior;

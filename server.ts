@@ -15,7 +15,7 @@ import {
   selectRespondingBot,
   type BotChatTrigger,
 } from "./server/botChat";
-import { getSharedDatabase } from "./server/db";
+import { HoldemDatabase, resolveDataDir, getSharedDatabase } from "./server/db";
 import { sharedGtoSpotCache } from "./server/gtoSolver";
 import {
   persistCompletedHandRecord,
@@ -55,6 +55,8 @@ import {
   sanitizeHandReplayRecord,
   sanitizeTableForPlayer,
   setTablePaused,
+  switchRules,
+  getAvailableActions,
   startNewHand,
   updateTableBlindSettings,
 } from "./src/shared/pokerEngine";
@@ -178,6 +180,7 @@ interface RoomContext {
   botChatInFlight: boolean;
   handRecordedForHandNumber: number;
   opponentProfiler: SessionOpponentProfiler;
+  profiles?: Map<string, SessionOpponentProfiler>;
   instanceId: number;
 }
 
@@ -220,6 +223,14 @@ const runtimeMetrics = {
 
 const sharedDb = getSharedDatabase();
 const leaderboard = new LeaderboardStore({ database: sharedDb });
+const shortDb = new HoldemDatabase({ dbPath: path.join(resolveDataDir(), "shortdeck-v1.sqlite") });
+const shortBoard = new LeaderboardStore({
+  database: shortDb,
+  legacyJsonFile: path.join(resolveDataDir(), "shortdeck-v1.json"),
+});
+function boardFor(state?: TableState) {
+  return state?.ruleSetId === "shortdeck-v1" ? shortBoard : leaderboard;
+}
 const authStore = new EmailAuthStore({ database: sharedDb });
 
 const otpSendLimiter = new SlidingWindowRateLimiter({
@@ -352,6 +363,7 @@ function ensureDefaultClubRoom(): RoomContext {
 ensureDefaultClubRoom();
 
 function createCustomRoom(params: {
+  ruleSetId?: import('./src/shared/rules').RuleSetId;
   roomId?: string;
   tableName?: string;
   smallBlind?: number;
@@ -363,6 +375,29 @@ function createCustomRoom(params: {
   creatorId?: string | null;
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
+  const short = params.ruleSetId === "shortdeck-v1";
+  if (
+    !short &&
+    ((params.smallBlind !== undefined &&
+      (!Number.isInteger(params.smallBlind) || params.smallBlind < 1 || params.smallBlind > 5000)) ||
+      (params.bigBlind !== undefined &&
+        (!Number.isInteger(params.bigBlind) ||
+          params.bigBlind <= (params.smallBlind ?? DEFAULT_SMALL_BLIND) ||
+          params.bigBlind > 10000)))
+  )
+    return { ok: false, error: "长牌大小盲设置不合法" };
+  if (params.ruleSetId !== undefined && !short && params.ruleSetId !== "standard-v1")
+    return { ok: false, error: "未知玩法，请升级客户端" };
+  if (
+    short &&
+    (!Number.isInteger(params.smallBlind ?? 10) ||
+      !Number.isInteger(params.bigBlind ?? 10) ||
+      (params.smallBlind ?? 10) < 1 ||
+      (params.bigBlind ?? 10) < 1 ||
+      (params.smallBlind ?? 10) > 5000 ||
+      (params.bigBlind ?? 10) > 10000)
+  )
+    return { ok: false, error: "前注与按钮盲须为有效正整数" };
   const id = normalizeRoomId(params.roomId) || generateRoomId();
   const existing = rooms.get(id);
   if (existing) {
@@ -396,7 +431,7 @@ function createCustomRoom(params: {
     ),
   );
   const rawBb = Math.floor(Number(params.bigBlind) || sb * 2);
-  const bb = Math.max(sb + 1, Math.min(10000, rawBb));
+  const bb = short ? (params.bigBlind ?? 10) : Math.max(sb + 1, Math.min(10000, rawBb));
   const startingChips = Math.max(
     bb * 10,
     Math.min(
@@ -428,7 +463,7 @@ function createCustomRoom(params: {
         ? params.turnTimeoutSec
         : undefined,
       params.allowRebuy !== false,
-      Boolean(params.botAutoReveal),
+      Boolean(params.botAutoReveal), params.ruleSetId,
     ),
     chatHistory: [],
     seatSecrets: new Map(),
@@ -447,7 +482,7 @@ function createCustomRoom(params: {
     lastBotChatSpeakerId: null,
     botChatInFlight: false,
     handRecordedForHandNumber: 0,
-    opponentProfiler: new SessionOpponentProfiler(),
+    opponentProfiler: new SessionOpponentProfiler(params.ruleSetId),
     instanceId: ++nextRoomInstanceId,
   };
   rooms.set(id, ctx);
@@ -566,6 +601,8 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     playerCount: ctx.state.players.length,
     phase: ctx.state.phase,
     smallBlind: ctx.state.smallBlind,
+    ruleSetId: ctx.state.ruleSetId,
+    rulesRevision: ctx.state.rulesRevision,
     bigBlind: ctx.state.bigBlind,
     startingChips: ctx.state.startingChips,
     turnTimeoutSec: ctx.state.turnTimeoutSec,
@@ -584,9 +621,10 @@ function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
   const botAvatarPool = ["spade", "owl", "fox", "lion", "crown", "phoenix"];
   const fallbackAvatar =
     botAvatarPool[ctx.state.players.length % botAvatarPool.length];
-  const botPreset = getBotClubPreset(nextName);
-  const lbBotProfile = leaderboard.getPlayerProfile(nextName);
-  const botInit = botPreset ? buildBotInitialStats(botPreset) : null;
+  const botPreset = ctx.state.ruleSetId === "shortdeck-v1" ? null : getBotClubPreset(nextName);
+  const lbBotProfile = boardFor(ctx.state).getPlayerProfile(nextName);
+  const botInit =
+    botPreset && ctx.state.ruleSetId !== "shortdeck-v1" ? buildBotInitialStats(botPreset) : null;
   const botAchievements = sanitizeAchievementIds([
     ...(lbBotProfile.achievements ?? []),
     ...(botInit?.achievements ?? []),
@@ -618,7 +656,7 @@ function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
     botPreset?.currentWinStreak ?? 0,
   );
   if (botInit) {
-    ctx.botStats.set(botId, {
+    ctx.botStats.set("standard-v1:" + botId, {
       stats: botInit.stats,
       achievements: botAchievements,
       achievementDates: botDates,
@@ -657,8 +695,13 @@ function broadcastRoomsList(): void {
 
 function broadcastLeaderboard(): void {
   const entries = leaderboard.getRankedList(30);
+  const shorts = shortBoard.getRankedList(30);
   for (const session of sessions.values()) {
-    sendJson(session.ws, { type: "leaderboard_update", entries });
+    sendJson(session.ws, {
+      type: "leaderboard_update",
+      entries:
+        session.roomId && rooms.get(session.roomId)?.state.ruleSetId === "shortdeck-v1" ? shorts : entries,
+    });
   }
 }
 
@@ -741,6 +784,7 @@ function scheduleBotChatReaction(
         ? 1100 + crypto.randomInt(0, 900)
         : 900 + crypto.randomInt(0, 1100);
 
+  const chatRevision = ctx.state.rulesRevision;
   ctx.botChatTimer = setTimeout(() => {
     ctx.botChatTimer = null;
     if (ctx.state.isPaused) return;
@@ -767,7 +811,7 @@ function scheduleBotChatReaction(
       timeoutMs: 9000,
     })
       .then((reply) => {
-        if (!rooms.has(ctx.state.roomId) || ctx.state.isPaused) return;
+        if (chatRevision!==ctx.state.rulesRevision||!rooms.has(ctx.state.roomId) || ctx.state.isPaused) return;
         const sentAt = Date.now();
         ctx.lastBotChatAt = sentAt;
         ctx.lastBotChatSpeakerId = stillSeated.id;
@@ -833,9 +877,11 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
     ? extractHandBehaviorDeltas(matchedHandRecord)
     : {};
 
+  const short = state.ruleSetId === "shortdeck-v1";
+  const leaderboard = boardFor(state);
   leaderboard.runBatch(() => {
     persistCompletedHandRecord(
-      sharedDb,
+      short?shortDb:sharedDb,
       state.roomId,
       state.handHistory,
       state.handNumber,
@@ -859,7 +905,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
         startingChips: state.startingChips,
         bigBlind: state.bigBlind,
       });
-      if (dep.uid) {
+      if (dep.uid&&!short) {
         authStore.recordAuthoritativeHandOutcome(dep.uid, {
           netChips: -dep.totalContributed,
           normalizedPointsDelta: depOutcome.pointsDelta,
@@ -889,7 +935,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
         p.holeCards.length === 2 &&
         state.communityCards.length === 5
       ) {
-        const ev = evaluateBestHand([...p.holeCards, ...state.communityCards]);
+        const ev = evaluateBestHand([...p.holeCards, ...state.communityCards], state.ruleSetId);
         handName = ev.categoryName;
         handScore = ev.score;
         handCategory = ev.category;
@@ -905,7 +951,8 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
       );
 
       if (p.isBot) {
-        const prevBot = ctx.botStats.get(p.id);
+        const statsKey = (state.ruleSetId ?? "standard-v1") + ":" + p.id;
+        const prevBot = ctx.botStats.get(statsKey);
         const botRes = applyHandToAchievementStats(
           prevBot?.stats,
           prevBot?.achievements,
@@ -919,6 +966,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
             currentChips: p.chips,
             startingChips: state.startingChips,
             bigBlind: state.bigBlind,
+            ruleSetId:state.ruleSetId,
             holeCards: p.holeCards,
             communityCardsCount: state.communityCards.length,
             wasSplitPot,
@@ -932,7 +980,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
           botRes.unlocked,
           botRes.newlyUnlocked,
         );
-        ctx.botStats.set(p.id, {
+        ctx.botStats.set(statsKey, {
           stats: botRes.nextStats,
           achievements: botRes.unlocked,
           achievementDates: botDates,
@@ -1028,6 +1076,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
         handCategory,
         currentChips: p.chips,
         startingChips: state.startingChips,
+        ruleSetId: state.ruleSetId,
         bigBlind: state.bigBlind,
         holeCards: p.holeCards,
         communityCardsCount: state.communityCards.length,
@@ -1043,7 +1092,7 @@ function recordShowdownIfNeeded(ctx: RoomContext): void {
       let authoritativeStreak = outcome.entry.currentWinStreak ?? 0;
       let newlyUnlocked = outcome.newlyUnlocked;
 
-      if (verifiedUid) {
+      if (verifiedUid&&!short) {
         const authRes = authStore.recordAuthoritativeHandOutcome(verifiedUid, {
           netChips,
           normalizedPointsDelta: outcome.pointsDelta,
@@ -1279,8 +1328,10 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   }
 
   const delay = Math.max(400, state.nextHandAt - Date.now());
+  const autoRevision = state.rulesRevision;
   ctx.autoNextTimer = setTimeout(() => {
     ctx.autoNextTimer = null;
+    if(autoRevision!==state.rulesRevision)return
     if (
       state.isPaused ||
       state.phase !== "showdown" ||
@@ -1328,12 +1379,13 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
   if (!activePlayer || !activePlayer.isBot) return;
 
   const thinkMs = 700 + crypto.randomInt(0, 1100);
+  const scheduledRevision = state.rulesRevision;
   const scheduledHandNumber = state.handNumber;
   ctx.botTimer = setTimeout(() => {
     ctx.botTimer = null;
     if (
       state.isPaused ||
-      state.handNumber !== scheduledHandNumber ||
+      state.rulesRevision!==scheduledRevision || state.handNumber !== scheduledHandNumber ||
       state.currentTurnPlayerId !== activePlayer.id
     ) {
       return;
@@ -1346,7 +1398,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
     ) => {
       if (
         state.isPaused ||
-        state.handNumber !== scheduledHandNumber ||
+        state.rulesRevision!==scheduledRevision || state.handNumber !== scheduledHandNumber ||
         state.currentTurnPlayerId !== activePlayer.id
       ) {
         return;
@@ -1368,6 +1420,12 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
     };
 
     const t0 = performance.now();
+    const publicState = {
+      ...state,
+      deck: [],
+      handHistory: [],
+      players: state.players.map((p) => (p === activePlayer ? p : { ...p, holeCards: [] })),
+    };
     const useAiEnhance =
       process.env.AI_BOT_ENHANCEMENT?.trim().toLowerCase() === "true" &&
       Boolean(process.env.DEEPSEEK_API_KEY?.trim());
@@ -1377,7 +1435,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
       state.pot >= state.bigBlind * 8
     ) {
       void chooseBotActionWithAiEnhancement({
-        state,
+        state: publicState,
         botId: activePlayer.id,
         profiler: ctx.opponentProfiler,
         rng: cryptoRng,
@@ -1388,7 +1446,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
     }
 
     const action = chooseBotAction(
-      state,
+      publicState,
       activePlayer.id,
       cryptoRng,
       ctx.opponentProfiler,
@@ -1620,7 +1678,10 @@ async function startServer() {
     const mode: LeaderboardMode =
       rawMode === "ranked" || rawMode === "practice" ? rawMode : "all";
     const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 30));
-    res.json({ entries: leaderboard.getRankedList(limit, mode), mode });
+    res.json({
+      entries: (req.query.ruleSetId === "shortdeck-v1" ? shortBoard : leaderboard).getRankedList(limit, mode),
+      mode,
+    });
   });
 
   app.get("/api/rooms", (_req, res) => {
@@ -1730,7 +1791,10 @@ async function startServer() {
       record: safeRecord,
       heroId: playerId,
       startingChips: ctx.state.startingChips,
-      profiler: ctx.opponentProfiler,
+      profiler:
+        safeRecord.ruleSetId === ctx.state.ruleSetId
+          ? ctx.opponentProfiler
+          : ctx.profiles?.get(safeRecord.ruleSetId ?? "standard-v1"),
     });
     if (!report) {
       res
@@ -1833,7 +1897,10 @@ async function startServer() {
         record: safeRecord,
         heroId: playerId,
         startingChips: ctx.state.startingChips,
-        profiler: ctx.opponentProfiler,
+        profiler:
+          safeRecord.ruleSetId === ctx.state.ruleSetId
+            ? ctx.opponentProfiler
+            : ctx.profiles?.get(safeRecord.ruleSetId ?? "standard-v1"),
       });
       if (report) {
         reports.push(report);
@@ -1861,14 +1928,27 @@ async function startServer() {
         ? Math.round(profilerRead.pfrRate * 100)
         : null;
 
+    const groups: Record<string, typeof reports> = {};
+    for (const r of reports) (groups[r.ruleSetId ?? "standard-v1"] ??= []).push(r);
+    const summaries = Object.fromEntries(
+      Object.entries(groups).map(([id, list]) => [
+        id,
+        buildSessionReviewSummary({
+          reports: list!,
+          bookmarkedHandNumbers,
+          vpipPct: id === ctx.state.ruleSetId ? vpipPct : null,
+          pfrPct: id === ctx.state.ruleSetId ? pfrPct : null,
+        }),
+      ])
+    );
     const summary = buildSessionReviewSummary({
-      reports,
+      reports: groups[ctx.state.ruleSetId ?? "standard-v1"] ?? groups[reports[0].ruleSetId ?? "standard-v1"]!,
       bookmarkedHandNumbers,
       vpipPct,
       pfrPct,
     });
 
-    res.json({ ok: true, summary, reportsByHand });
+    res.json({ ok: true, summary, summaries, reportsByHand });
   });
 
   app.post("/api/rooms", (req, res) => {
@@ -1892,6 +1972,7 @@ async function startServer() {
     const {
       tableName,
       roomId,
+      ruleSetId,
       smallBlind,
       bigBlind,
       startingChips,
@@ -1902,6 +1983,7 @@ async function startServer() {
     const created = createCustomRoom({
       tableName,
       roomId,
+      ruleSetId,
       smallBlind,
       bigBlind,
       startingChips,
@@ -1914,7 +1996,7 @@ async function startServer() {
       creatorSecret,
     });
     if (!created.ok) {
-      res.status(429).json({ error: created.error });
+      res.status(created.error.includes("在线牌桌") ? 429 : 400).json({ error: created.error });
       return;
     }
     broadcastRoomsList();
@@ -2172,6 +2254,7 @@ async function startServer() {
             tableName:
               typeof msg.tableName === "string" ? msg.tableName : undefined,
             roomId: typeof msg.roomId === "string" ? msg.roomId : undefined,
+            ruleSetId:msg.ruleSetId,
             smallBlind:
               typeof msg.smallBlind === "number" ? msg.smallBlind : undefined,
             bigBlind:
@@ -2395,6 +2478,7 @@ async function startServer() {
             disconnectTimers.delete(key);
           }
 
+          const leaderboard = boardFor(ctx.state);
           const lbProfile = leaderboard.getPlayerProfile(
             cleanName,
             verifiedUid,
@@ -2403,7 +2487,7 @@ async function startServer() {
           let authoritativeDates: AchievementDatesMap;
           let authoritativeStreak: number;
 
-          if (verifiedAccount) {
+          if (verifiedAccount&&ctx.state.ruleSetId!=='shortdeck-v1') {
             authoritativeAch = sanitizeAchievementIds([
               ...verifiedAccount.achievements,
               ...lbProfile.achievements,
@@ -2507,7 +2591,9 @@ async function startServer() {
             ctx.playerUids.set(cleanId, verifiedUid);
           }
           const warmStats =
-            verifiedAccount?.behaviorStats ?? lbProfile.behaviorStats ?? null;
+            (ctx.state.ruleSetId === "shortdeck-v1" ? undefined : verifiedAccount?.behaviorStats) ??
+            lbProfile.behaviorStats ??
+            null;
           if (warmStats) {
             ctx.opponentProfiler.seedPriorFromBehaviorStats(cleanId, warmStats);
           }
@@ -2568,7 +2654,7 @@ async function startServer() {
               seatPlayer.avatar = nextAvatar;
               changed = true;
               if (
-                leaderboard.syncPlayerAvatar(
+                boardFor(ctx.state).syncPlayerAvatar(
                   seatPlayer.name,
                   nextAvatar,
                   session.verifiedUid,
@@ -2589,7 +2675,7 @@ async function startServer() {
               seatPlayer.equippedAchievement = safeEquipped;
               changed = true;
               if (
-                leaderboard.syncPlayerEquippedAchievement(
+                boardFor(ctx.state).syncPlayerEquippedAchievement(
                   seatPlayer.name,
                   safeEquipped,
                   session.verifiedUid,
@@ -2607,7 +2693,44 @@ async function startServer() {
         const isRoomHost =
           !ctx.state.hostId || ctx.state.hostId === session.playerId;
 
+        if (msg.type === "switch_rules") {
+          if (!Number.isSafeInteger(msg.rulesRevision) || msg.rulesRevision < 0)
+            return sendJson(ws, { type: "error", message: "无效规则版本" });
+          const previous = ctx.state.ruleSetId ?? "standard-v1";
+          const error = switchRules(ctx.state, session.playerId, msg.ruleSetId, msg.rulesRevision);
+          if (error) return sendJson(ws, { type: "error", message: error });
+          if (previous !== msg.ruleSetId) {
+            (ctx.profiles ??= new Map()).set(previous, ctx.opponentProfiler);
+            ctx.opponentProfiler =
+              ctx.profiles.get(msg.ruleSetId) ?? new SessionOpponentProfiler(msg.ruleSetId);
+            for (const p of ctx.state.players) {
+              const profile = boardFor(ctx.state).getPlayerProfile(p.name, ctx.playerUids.get(p.id) ?? null);
+              const bot = ctx.botStats.get(msg.ruleSetId + ":" + p.id);
+              p.achievements = bot?.achievements ?? profile.achievements;
+              p.achievementDates = bot?.achievementDates ?? profile.achievementDates;
+              p.winStreak = bot?.stats.currentWinStreak ?? profile.currentWinStreak;
+              p.equippedAchievement = profile.equippedAchievement;
+              p.level = profile.level;
+            }
+            broadcastLeaderboard();
+            broadcastRoomState(ctx);
+            broadcastRoomsList();
+          }
+          return;
+        }
+        if (["start_hand", "player_action", "update_blind_settings", "toggle_auto_next"].includes(msg.type)) {
+          const req = msg as { rulesRevision?: number; handNumber?: number };
+          if (ctx.state.ruleSetId === "shortdeck-v1" && req.rulesRevision === undefined)
+            return sendJson(ws, { type: "error", message: "此桌为短牌，请更新客户端后重试" });
+          if (
+            (req.rulesRevision ?? 0) !== ctx.state.rulesRevision ||
+            (req.handNumber !== undefined && req.handNumber !== ctx.state.handNumber)
+          )
+            return sendJson(ws, { type: "error", message: "当前牌局或规则已变化，请刷新" });
+        }
         if (msg.type === "start_hand") {
+          if (!["waiting", "showdown"].includes(ctx.state.phase))
+            return sendJson(ws, { type: "error", message: "牌局已开始" });
           if (ctx.state.isPaused) {
             sendJson(ws, {
               type: "error",
@@ -2679,6 +2802,16 @@ async function startServer() {
           ) {
             sendJson(ws, { type: "error", message: "未知操作类型" });
             return;
+          }
+          const available = getAvailableActions(ctx.state, session.playerId);
+          if (
+            msg.action.type === "raise" &&
+            (!available?.canRaise ||
+              !Number.isInteger(msg.action.amount) ||
+              msg.action.amount! < available.minRaiseTo ||
+              msg.action.amount! > available.maxRaiseTo)
+          ) {
+            return sendJson(ws, { type: "error", message: "当前无法加注或金额超出范围" });
           }
           const isTurnActor =
             ctx.state.phase !== "waiting" &&
@@ -2769,6 +2902,8 @@ async function startServer() {
         }
 
         if (msg.type === "toggle_auto_next") {
+          if (!isRoomHost || ctx.state.needsHostStart)
+            return sendJson(ws, { type: "error", message: "仅房主可设置，切换后请先手动开局" });
           ctx.state.autoNextHandEnabled = Boolean(msg.enabled);
           if (ctx.state.phase === "showdown") {
             const hasFundedHuman = ctx.state.players.some(
@@ -2900,7 +3035,7 @@ async function startServer() {
           );
           if (!target) return;
           removePlayerFromTable(ctx.state, target.id);
-          ctx.botStats.delete(target.id);
+          for (const mode of ["shortdeck-v1", "standard-v1"]) ctx.botStats.delete(mode + ":" + target.id);
           ctx.opponentProfiler.resetPlayer(target.id);
           syncPauseEligibility(ctx, "陪练已清空，已自动解除暂停");
           broadcastRoomState(ctx);
@@ -3148,14 +3283,14 @@ async function startServer() {
     }
 
     const forceExitTimer = setTimeout(() => {
-      sharedDb.close();
+      shortDb.close(); sharedDb.close();
       process.exit(0);
     }, 8_000);
     forceExitTimer.unref();
 
     wss.close(() => {
       server.close(() => {
-        sharedDb.close();
+        shortDb.close(); sharedDb.close();
         clearTimeout(forceExitTimer);
         console.log("[Velvet Hold'em] Shutdown complete.");
         process.exit(0);
@@ -3166,8 +3301,8 @@ async function startServer() {
   process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
   process.once("SIGINT", () => gracefulShutdown("SIGINT"));
 
-  server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Velvet Hold'em server running on http://0.0.0.0:${PORT}`);
+  server.listen(PORT, process.env.HOST || "0.0.0.0", () => {
+    console.log(`Velvet Hold'em server running on http://${process.env.HOST || "0.0.0.0"}:${PORT}`);
   });
 }
 

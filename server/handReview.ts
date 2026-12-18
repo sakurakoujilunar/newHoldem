@@ -1,8 +1,7 @@
+import { equityStats } from './gtoRanges';
+import { draws, shortMix, shortScore } from '../src/shared/shortStrategy';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
-import {
-  SESSION_PATTERN_META,
-  type SessionPatternTag,
-} from '../src/shared/playerInsights';
+import { SESSION_PATTERN_META, type SessionPatternTag } from '../src/shared/playerInsights';
 import { resolveSeatPositions } from '../src/shared/tableOverview';
 import type {
   Card,
@@ -87,10 +86,7 @@ function resolveHeroPosition(record: HandReplayRecord, heroSeatIndex: number): G
   );
   if (nonBlinds.length <= 1) return 'BTN';
   const anchor = record.bigBlindSeatIndex ?? record.dealerSeatIndex ?? nonBlinds[0];
-  const ordered = [
-    ...nonBlinds.filter((s) => s > anchor),
-    ...nonBlinds.filter((s) => s <= anchor),
-  ];
+  const ordered = [...nonBlinds.filter((s) => s > anchor), ...nonBlinds.filter((s) => s <= anchor)];
   const distFromBtn = ordered.length - 1 - ordered.indexOf(heroSeatIndex);
   if (distFromBtn <= 0) return 'BTN';
   if (distFromBtn === 1) return 'CO';
@@ -128,7 +124,13 @@ function normalizeHeroAction(actionType: string): 'raise' | 'call' | 'check' | '
 function inferActionTypeFromReplay(actionType: string | undefined, actionLabel: string): string {
   if (actionType && actionType.trim()) return actionType.trim();
   const label = actionLabel.trim();
-  if (label.startsWith('小盲') || label.startsWith('大盲')) return 'blind';
+  if (
+    label.startsWith('前注') ||
+    label.startsWith('按钮盲') ||
+    label.startsWith('小盲') ||
+    label.startsWith('大盲')
+  )
+    return 'blind';
   if (label.includes('退还')) return 'refund';
   if (label.includes('弃牌')) return 'fold';
   if (label.includes('让牌') || label.includes('过牌')) return 'check';
@@ -232,13 +234,10 @@ function evaluatePostflopDraws(holeCards: Card[], board: Card[]): PostflopDrawPr
   const maxBoardRank = Math.max(...board.map((c) => Number(c.rank)));
   const heroPairedBoard = holeCards.some((h) => board.some((b) => Number(b.rank) === Number(h.rank)));
   const hasTwoOvercards =
-    !heroPairedBoard &&
-    Number(holeCards[0].rank) > maxBoardRank &&
-    Number(holeCards[1].rank) > maxBoardRank;
+    !heroPairedBoard && Number(holeCards[0].rank) > maxBoardRank && Number(holeCards[1].rank) > maxBoardRank;
 
   const drawOuts =
-    (hasFlushDraw ? 9 : 0) +
-    (hasOesd ? (hasFlushDraw ? 6 : 8) : hasGutshot ? (hasFlushDraw ? 3 : 4) : 0);
+    (hasFlushDraw ? 9 : 0) + (hasOesd ? (hasFlushDraw ? 6 : 8) : hasGutshot ? (hasFlushDraw ? 3 : 4) : 0);
 
   let drawLabel: string | null = null;
   if (hasComboDraw) {
@@ -334,12 +333,8 @@ function buildSessionProfileContext(
         d.evidence.estimatedEquityPct !== null &&
         d.evidence.estimatedEquityPct < 30
     );
-    const heroFoldedToBet = allDecisions.some(
-      (d) => d.actualActionType === 'fold' && d.evidence.toCall > 0
-    );
-    const heroCalledRiver = allDecisions.some(
-      (d) => d.street === 'river' && d.actualActionType === 'call'
-    );
+    const heroFoldedToBet = allDecisions.some((d) => d.actualActionType === 'fold' && d.evidence.toCall > 0);
+    const heroCalledRiver = allDecisions.some((d) => d.street === 'river' && d.actualActionType === 'call');
 
     if (oppRead.archetype === 'calling_station' && heroBluffedOrBetThin) {
       exploitativeNotes.push(
@@ -384,6 +379,7 @@ function buildSessionProfileContext(
  */
 export function generateHandReview(params: GenerateHandReviewParams): HandReviewReport | null {
   const { record, heroId } = params;
+  const short = record.ruleSetId === 'shortdeck-v1';
   const heroSnap = record.players.find((p) => p.id === heroId);
   if (!heroSnap) return null;
 
@@ -394,15 +390,17 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     smallBlindSeatIndex: record.smallBlindSeatIndex,
     bigBlindSeatIndex: record.bigBlindSeatIndex,
   });
-  const heroPositionLabel =
-    positionMap.get(heroId) ?? resolveHeroPosition(record, heroSnap.seatIndex);
+  if (short)
+    for (const p of record.players)
+      positionMap.set(p.id, p.seatIndex === record.dealerSeatIndex ? 'BTN' : 'MP');
+  const heroPositionLabel = positionMap.get(heroId) ?? resolveHeroPosition(record, heroSnap.seatIndex);
   const heroPosition: GtoPosition = normalizeToGtoPosition(heroPositionLabel);
   const isHeadsUp = record.players.length <= 2;
   const heroHoleCards = heroSnap.holeCards && heroSnap.holeCards.length === 2 ? heroSnap.holeCards : null;
   const canonicalHand = heroHoleCards ? toCanonicalHandKey(heroHoleCards) : null;
   const heroFinalEval =
     heroHoleCards && record.communityCards.length >= 3
-      ? evaluateBestHand([...heroHoleCards, ...record.communityCards])
+      ? evaluateBestHand([...heroHoleCards, ...record.communityCards], record.ruleSetId)
       : null;
 
   const winnerIds = new Set(record.winners.map((w) => w.playerId));
@@ -417,20 +415,11 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
 
   // Estimate Hero's starting stack at beginning of hand
   const heroNet = heroSnap.netChange;
-  const heroStartChips = Math.max(
-    bb * 5,
-    heroSnap.chipsAfter - heroNet,
-    params.startingChips ?? bb * 100
-  );
+  const heroStartChips = Math.max(0, heroSnap.chipsAfter - heroNet);
 
   // Reconstruct FULL street-by-street timeline from record.actions (includes fold & check!),
   // falling back to potTimeline only for legacy snapshots lacking actions.
-  const streetOrder: Array<'preflop' | 'flop' | 'turn' | 'river'> = [
-    'preflop',
-    'flop',
-    'turn',
-    'river',
-  ];
+  const streetOrder: Array<'preflop' | 'flop' | 'turn' | 'river'> = ['preflop', 'flop', 'turn', 'river'];
   const timeline: PotTimelinePoint[] =
     record.actions && record.actions.length > 0
       ? record.actions.map((act, idx) => ({
@@ -439,26 +428,18 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
           actorId: act.playerId,
           actorName: act.playerName,
           actionType: inferActionTypeFromReplay(act.actionType, act.actionLabel),
-          actionLabel: act.actionLabel,
+          actionLabel: act.forced === 'ante' ? `前注 ${act.amountAdded}` : act.actionLabel,
           amountAdded: act.amountAdded,
           potAfter: act.potAfter,
           timestamp: act.timestamp,
         }))
-      : record.potTimeline ?? [];
+      : (record.potTimeline ?? []);
 
-  const streetEventsMap = new Map<
-    'preflop' | 'flop' | 'turn' | 'river',
-    HandReviewStreetSection['events']
-  >();
-  const streetDecisionsMap = new Map<
-    'preflop' | 'flop' | 'turn' | 'river',
-    HandReviewHeroDecision[]
-  >();
-  const streetPotBounds = new Map<
-    'preflop' | 'flop' | 'turn' | 'river',
-    { start: number; end: number }
-  >();
+  const streetEventsMap = new Map<'preflop' | 'flop' | 'turn' | 'river', HandReviewStreetSection['events']>();
+  const streetDecisionsMap = new Map<'preflop' | 'flop' | 'turn' | 'river', HandReviewHeroDecision[]>();
+  const streetPotBounds = new Map<'preflop' | 'flop' | 'turn' | 'river', { start: number; end: number }>();
 
+  const totals = new Map<string, number>();
   let runningPot = 0;
   let currentStreet: 'preflop' | 'flop' | 'turn' | 'river' = 'preflop';
   let streetCurrentBet = 0;
@@ -495,12 +476,19 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     }
 
     const actorContribBefore = streetContrib.get(pt.actorId) ?? 0;
-    const toCallBefore = Math.max(0, streetCurrentBet - actorContribBefore);
+    const before = record.actions?.[pt.step - 1]?.optionsBefore;
+    const toCallBefore = before?.callAmount ?? Math.min(heroStackNow, Math.max(0, streetCurrentBet - actorContribBefore));
+    const cap = (totals.get(heroId) ?? 0) + toCallBefore;
+    const contested = before?.contestablePot ?? Array.from(totals.values()).reduce((s, n) => s + Math.min(cap, n), 0);
+    totals.set(pt.actorId, (totals.get(pt.actorId) ?? 0) + pt.amountAdded);
     const actorPosition = positionMap.get(pt.actorId);
 
     if (pt.actionType === 'blind') {
-      streetContrib.set(pt.actorId, actorContribBefore + pt.amountAdded);
-      streetCurrentBet = Math.max(streetCurrentBet, actorContribBefore + pt.amountAdded);
+      if (!pt.actionLabel.startsWith('前注')) {
+        streetContrib.set(pt.actorId, actorContribBefore + pt.amountAdded);
+        streetCurrentBet = Math.max(streetCurrentBet, actorContribBefore + pt.amountAdded);
+        if (short) streetCurrentBet = Math.max(bb, streetCurrentBet);
+      }
       if (pt.actorId === heroId) {
         heroStackNow = Math.max(0, heroStackNow - pt.amountAdded);
       }
@@ -524,10 +512,8 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       continue;
     }
 
-    const isBetRaise =
-      pt.actionType === 'raise' || pt.actionType === 'bet' || pt.actionType === 'allin';
-    const betToPotPct =
-      isBetRaise && potBefore > 0 ? Math.round((pt.amountAdded / potBefore) * 100) : null;
+    const isBetRaise = pt.actionType === 'raise' || pt.actionType === 'bet' || (pt.actionType === 'allin' && pt.amountAdded > toCallBefore);
+    const betToPotPct = isBetRaise && potBefore > 0 ? Math.round((pt.amountAdded / potBefore) * 100) : null;
 
     const eventsList = streetEventsMap.get(pt.street) ?? [];
     eventsList.push({
@@ -550,15 +536,105 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       const effStackNow = Math.max(bb, heroStackNow + actorContribBefore);
       const effStackBB = Number((effStackNow / bb).toFixed(1));
       const potBaseForMdf = Math.max(1, potBefore - toCallBefore);
-      const potOdds = toCallBefore > 0 ? toCallBefore / Math.max(1, potBefore + toCallBefore) : 0;
+      const potOdds = toCallBefore > 0 ? toCallBefore / Math.max(1, contested + toCallBefore) : 0;
       const mdf = toCallBefore > 0 ? computeMdf(potBaseForMdf, toCallBefore) : 1;
       const spr = Number((Math.max(0, heroStackNow) / Math.max(bb, potBefore)).toFixed(2));
-      const actualNorm = normalizeHeroAction(pt.actionType);
+      const actualNorm =
+        pt.actionType === 'allin' && pt.amountAdded <= toCallBefore
+          ? 'call'
+          : normalizeHeroAction(pt.actionType);
       const heroIsPfa = preflopAggressorId === heroId;
 
       let decision: HandReviewHeroDecision;
 
-      if (pt.street === 'preflop') {
+      if (short) {
+        const board = record.communityCards.slice(0, { preflop: 0, flop: 3, turn: 4, river: 5 }[pt.street]);
+        const [a, b] = heroHoleCards;
+        const stats = equityStats({
+          ruleSetId: record.ruleSetId,
+          holeCards: heroHoleCards,
+          board,
+          opponentCount: activeOpponents,
+          iterations: 1200,
+          rng: createDeterministicRng(7919 + pt.step),
+        });
+        const draw = board.length ? draws([...heroHoleCards, ...board]) : null;
+        const mix = board.length
+          ? null
+          : shortMix(
+              shortScore(a.rank, b.rank, a.suit === b.suit),
+              streetRaises * 0.07 + potOdds * 0.55 - 0.08,
+              heroPositionLabel === 'BTN',
+              !toCallBefore
+            );
+        const recommendedAction =
+          stats.equity < potOdds
+            ? 'fold'
+            : (mix ? mix.raise > 0.55 : stats.equity > 0.68) && (before?.canRaise ?? heroStackNow > toCallBefore)
+              ? 'raise'
+              : toCallBefore
+                ? 'call'
+                : 'check';
+        const verdict =
+          actualNorm === recommendedAction
+            ? 'optimal'
+            : Math.abs(stats.equity - potOdds) < 0.04
+              ? 'acceptable'
+              : 'inaccuracy';
+        const drawLabel =
+          draw && draw.outs && board.length < 5
+            ? draw.outs + ' 张顺子或同花补牌，命中率 ' + (draw.hit * 100).toFixed(1) + '%'
+            : null;
+        const recommendedLabel = { raise: '加注', call: '跟注', fold: '弃牌', check: '过牌' }[
+          recommendedAction
+        ];
+        decision = {
+          step: pt.step,
+          street: pt.street,
+          actualActionType: pt.actionType,
+          actualActionLabel: pt.actionLabel,
+          verdict,
+          verdictLabel: VERDICT_LABELS[verdict],
+          recommendedAction,
+          recommendedLabel,
+          analysis:
+            '短牌参考策略 · 对 ' +
+            activeOpponents +
+            ' 个随机对手' +
+            stats.method +
+            stats.samples +
+            ' 次，独赢 ' +
+            (stats.win * 100).toFixed(1) +
+            '%，平局 ' +
+            (stats.tie * 100).toFixed(1) +
+            '%，权益 ' +
+            (stats.equity * 100).toFixed(1) +
+            '%。' +
+            (drawLabel ?? ''),
+          suggestion:
+            '可争夺底池 ' +
+            contested +
+            '，补入 ' +
+            toCallBefore +
+            '，参考动作为' +
+            recommendedLabel +
+            '。未模拟未来下注。',
+          evidence: {
+            potBefore: contested,
+            toCall: toCallBefore,
+            potOddsPct: Number((potOdds * 100).toFixed(1)),
+            mdfPct: Number((mdf * 100).toFixed(1)),
+            estimatedEquityPct: Number((stats.equity * 100).toFixed(1)),
+            preflopMix: mix ? { raise: mix.raise * 100, call: mix.call * 100, fold: mix.fold * 100 } : null,
+            betToPotPct,
+            spr,
+            drawLabel,
+            facingRaises: streetRaises,
+            effectiveStackBB: effStackBB,
+            isHeadsUp,
+          },
+        };
+      } else if (pt.street === 'preflop') {
         const facingRaises = streetCurrentBet <= bb ? 0 : Math.max(1, streetRaises);
         const facingBetBB = Number((streetCurrentBet / bb).toFixed(1));
         const mix = getGtoPreflopMix({
@@ -594,11 +670,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
           verdict = 'optimal';
         } else if (chosenFreq >= 0.18) {
           verdict = 'acceptable';
-        } else if (
-          actualNorm === 'call' &&
-          facingRaises === 0 &&
-          mix.raise >= 0.6
-        ) {
+        } else if (actualNorm === 'call' && facingRaises === 0 && mix.raise >= 0.6) {
           verdict = 'inaccuracy';
         } else if (
           (actualNorm === 'fold' && mix.raise + mix.call >= 0.78) ||
@@ -694,10 +766,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
               : 0.3;
 
         const seed =
-          (record.handNumber * 104729) ^
-          (pt.step * 7919) ^
-          (heroSnap.seatIndex * 3571) ^
-          boardSliceCount;
+          (record.handNumber * 104729) ^ (pt.step * 7919) ^ (heroSnap.seatIndex * 3571) ^ boardSliceCount;
         const equity = estimatePostflopEquity({
           holeCards: heroHoleCards,
           board: streetBoard,
@@ -781,11 +850,13 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
             } else if (actualNorm === 'check') {
               verdict = 'acceptable';
               analysis = `你在干燥高张面握有范围优势，选择过牌控池（胜率 ${eqPct}%）能够保留一定过牌保护频率；不过小尺度 33% 范围持续下注通常能更稳定地拿走对手空气组合的弃牌率。`;
-              suggestion = '单挑干燥高张翻牌面可提升 33% 池小注 C-Bet 比例，利用范围优势而非单手绝对牌力施压。';
+              suggestion =
+                '单挑干燥高张翻牌面可提升 33% 池小注 C-Bet 比例，利用范围优势而非单手绝对牌力施压。';
             } else {
               verdict = 'inaccuracy';
               analysis = `干燥高张面虽具备范围优势，但用当前裸胜率 ${eqPct}% 的中等/边缘牌打出 ${betToPotPct ?? 75}% 偏大尺度，容易把对手弱牌全部打跑、仅留下更强牌继续。`;
-              suggestion = '范围优势主导的干燥高张翻牌优先用 33% 池小尺度，把 66%–75%+ 大尺度留给强价值与强听牌。';
+              suggestion =
+                '范围优势主导的干燥高张翻牌优先用 33% 池小尺度，把 66%–75%+ 大尺度留给强价值与强听牌。';
             }
           } else if (pt.street === 'river' && equity <= 0.24 && blockers.bluffScore >= 0.5) {
             const optBluff = Math.round(
@@ -809,14 +880,19 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
               verdict = 'optimal';
               analysis = `${rangeRoleNote}，估算胜率 ${eqPct}%${draws.drawLabel ? `（含${draws.drawLabel}）` : ''}，处于中等摊牌价值或弱听牌区间；过牌控池既保护了你的过牌范围，也避免在对抗对手强势范围时被过牌加注逼入两难。`;
               suggestion = '控池节奏恰当，保留中等牌力在后续街道抓鸡或低成本摊牌。';
-            } else if ((equity >= 0.44 || draws.hasGutshot || draws.hasTwoOvercards) && (betToPotPct ?? 50) <= 55) {
+            } else if (
+              (equity >= 0.44 || draws.hasGutshot || draws.hasTwoOvercards) &&
+              (betToPotPct ?? 50) <= 55
+            ) {
               verdict = 'acceptable';
               analysis = `${rangeRoleNote}，估算胜率 ${eqPct}%${draws.drawLabel ? `（含${draws.drawLabel}）` : ''}，处于薄价值与半诈唬交界；小额试探下注（${betToPotPct ?? 40}% 底池）可接受，但一旦遭对手加注需谨慎评估对手极化范围。`;
               suggestion = '中等牌力控制底池规模，避免把单对打成三条街超大底池。';
             } else {
-              verdict = equity < 0.25 && blockers.bluffScore < 0.35 && !draws.drawLabel ? 'mistake' : 'inaccuracy';
+              verdict =
+                equity < 0.25 && blockers.bluffScore < 0.35 && !draws.drawLabel ? 'mistake' : 'inaccuracy';
               analysis = `${rangeRoleNote}，估算胜率仅 ${eqPct}% 且缺乏有效听牌补牌与关键阻断牌（阻断评分 ${Math.round(blockers.bluffScore * 100)}%），在此节点重注难以代表合理价值范围，容易沦为负期望诈唬。`;
-              suggestion = '缺乏范围优势、听牌补牌与阻断牌支撑时优先「过牌控池」，把诈唬名额留给带听牌或坚果阻断的组合。';
+              suggestion =
+                '缺乏范围优势、听牌补牌与阻断牌支撑时优先「过牌控池」，把诈唬名额留给带听牌或坚果阻断的组合。';
             }
           }
         } else {
@@ -928,6 +1004,9 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
         };
       }
 
+      if (pt.actionType === 'allin' && actualNorm === 'call') decision.actualActionType = 'call';
+      decision.evidence.potBefore = contested;
+      decision.evidence.opponentCount = activeOpponents;
       const dList = streetDecisionsMap.get(pt.street) ?? [];
       dList.push(decision);
       streetDecisionsMap.set(pt.street, dList);
@@ -984,7 +1063,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     .map((p) => {
       const ev =
         record.communityCards.length >= 3
-          ? evaluateBestHand([...p.holeCards!, ...record.communityCards])
+          ? evaluateBestHand([...p.holeCards!, ...record.communityCards], record.ruleSetId)
           : null;
       return {
         id: p.id,
@@ -1049,7 +1128,14 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
 
   // Pick the most instructive poker teaching module based on the pivotal decision
   const pivotal = mistakes[0] ?? inaccuracies[0] ?? allDecisions[allDecisions.length - 1] ?? null;
-  const teaching = buildTeachingPoint(pivotal, outcome, heroPosition);
+  const teaching = short
+    ? {
+        topic: '短牌权益与赔率',
+        principle: '同花大于葫芦，顺子大于三条。A6789 是最小顺。',
+        formulaOrRule: '跟注门槛 = 补入 / (可争夺底池 + 补入)。全员前注不抵跟注。',
+        nextHandDrill: '按按钮盲衡量深度，将听牌命中率和分池权益分开。',
+      }
+    : buildTeachingPoint(pivotal, outcome, heroPosition);
 
   const netBB = Number((heroNet / bb).toFixed(1));
   const headline =
@@ -1067,18 +1153,14 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
 
   const overallSummary = `你在 ${heroPositionLabel} 位持 ${canonicalHand ?? '底牌'}${heroFinalEval ? `（最终成牌：${heroFinalEval.categoryName}）` : ''}，全场共记录 ${allDecisions.length} 次关键表态：精准 ${optimalDecisions.length} 次、可接受 ${allDecisions.filter((d) => d.verdict === 'acceptable').length} 次、偏差 ${inaccuracies.length} 次、失误 ${mistakes.length} 次。`;
 
-  const sessionProfileContext = buildSessionProfileContext(
-    record,
-    heroId,
-    allDecisions,
-    params.profiler
-  );
+  const sessionProfileContext = buildSessionProfileContext(record, heroId, allDecisions, params.profiler);
 
   if (sessionProfileContext?.exploitativeNotes.length) {
     lessonsLearned.push(sessionProfileContext.exploitativeNotes[0]);
   }
 
   return {
+    ruleSetId: record.ruleSetId ?? 'standard-v1',
     handNumber: record.handNumber,
     timestamp: record.timestamp,
     outcome,
@@ -1115,7 +1197,8 @@ function buildTeachingPoint(
   if (!pivotal) {
     return {
       topic: '结果导向 vs 过程导向（EV 思维）',
-      principle: '德州扑克短期受发牌波动支配，评判一手牌好坏的唯一标准是在信息不完备下是否做出了长期正期望（+EV）决策。',
+      principle:
+        '德州扑克短期受发牌波动支配，评判一手牌好坏的唯一标准是在信息不完备下是否做出了长期正期望（+EV）决策。',
       formulaOrRule: '长期盈利 = Σ(每次正期望决策的 EV 累积) - 波动情绪漏损',
       nextHandDrill: '下一局无论输赢，先检查自己在翻前是否符合位置范围、面对下注是否核算了底池赔率。',
     };
@@ -1125,14 +1208,16 @@ function buildTeachingPoint(
     if (pivotal.actualActionType === 'call' && pivotal.recommendedAction === 'raise') {
       return {
         topic: '为什么翻前应「加注或弃牌」而非平跟（Limp）',
-        principle: '翻前公开平跟放弃了直接赢下盲注的弃牌率，还让后位玩家低成本看翻牌、放大多人底池的不可控性。',
+        principle:
+          '翻前公开平跟放弃了直接赢下盲注的弃牌率，还让后位玩家低成本看翻牌、放大多人底池的不可控性。',
         formulaOrRule: '标准公开加注尺度 = 2.5BB（BTN/CO/HJ/UTG）或 3BB（SB）+ 每多 1 位平跟者 +1BB',
         nextHandDrill: `下一次在 ${heroPosition} 位拿到可玩起手牌时，尝试用公开加注替代平跟，体会翻后握有主动权的优势。`,
       };
     }
     return {
       topic: '位置优势与翻前起手牌纪律',
-      principle: '位置越靠后，你看到的对手信息越完整，可盈利的起手牌范围越宽；前位松散入池往往在翻后陷入被压制困局。',
+      principle:
+        '位置越靠后，你看到的对手信息越完整，可盈利的起手牌范围越宽；前位松散入池往往在翻后陷入被压制困局。',
       formulaOrRule: '开池宽度递增顺序：UTG (~15%) < HJ (~20%) < CO (~27%) < BTN (~42%)',
       nextHandDrill: '前位只保留强对子、大高张与强同花连张；边缘投机牌集中放到 CO / BTN 位再施压。',
     };
@@ -1141,7 +1226,8 @@ function buildTeachingPoint(
   if (pivotal.evidence.toCall > 0) {
     return {
       topic: '底池赔率（Pot Odds）与最小防守频率（MDF）',
-      principle: '面对对手下注时，只需比较「手牌估算胜率」与「底池赔率」即可判断跟注是否回本；同时结合 MDF 防止自己弃牌过多被剥削。',
+      principle:
+        '面对对手下注时，只需比较「手牌估算胜率」与「底池赔率」即可判断跟注是否回本；同时结合 MDF 防止自己弃牌过多被剥削。',
       formulaOrRule: '底池赔率 = 跟注额 ÷ (当前底池 + 跟注额) · MDF = 原底池 ÷ (原底池 + 下注额)',
       nextHandDrill: `记住三个常用速算锚点：半池需 25% 胜率、2/3 池需 28.6%、满池需 33.3%，下次面对下注先心算再按键。`,
     };
@@ -1150,7 +1236,8 @@ function buildTeachingPoint(
   if (pivotal.street === 'river') {
     return {
       topic: '河牌极化下注与阻断牌效应（Blockers）',
-      principle: '河牌没有后续发牌，下注范围应高度极化：用领先对手跟注范围的强牌打价值，用阻断对手强牌的错失听牌平衡诈唬。',
+      principle:
+        '河牌没有后续发牌，下注范围应高度极化：用领先对手跟注范围的强牌打价值，用阻断对手强牌的错失听牌平衡诈唬。',
       formulaOrRule: '河牌最优诈唬占比 α = 下注额 ÷ (底池 + 2 × 下注额)（如 75% 池对应约 30% 诈唬）',
       nextHandDrill: '河牌决定偷池前先看自己手里是否拿着同花 A/K 或关键顺子阻断牌；中等牌优先过牌抓鸡。',
     };
@@ -1158,7 +1245,8 @@ function buildTeachingPoint(
 
   return {
     topic: outcome === 'win' ? '价值最大化与牌面纹理保护' : '多街底池控制与听牌赔率',
-    principle: '干燥高张面适合小尺度高频持续施压；湿润连张/同花听牌面则应放大价值与半诈唬尺度，拒绝给对手廉价听牌赔率。',
+    principle:
+      '干燥高张面适合小尺度高频持续施压；湿润连张/同花听牌面则应放大价值与半诈唬尺度，拒绝给对手廉价听牌赔率。',
     formulaOrRule: '干燥面 C-Bet ≈ 33% 底池 · 湿润听牌面价值/保护下注 ≈ 66%–75% 底池',
     nextHandDrill: '发下翻牌后先花 2 秒判断「干燥高张」还是「湿润连张」，再决定下注尺度或过牌控池。',
   };

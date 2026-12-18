@@ -1,3 +1,4 @@
+import { classic, six, type RuleSetId } from './rules';
 import type {
   AchievementDatesMap,
   AchievementId,
@@ -60,10 +61,11 @@ export interface EngineOptions {
   stepAllIn?: boolean;
 }
 
-export function createDeck(rng: () => number = Math.random): Card[] {
+export function createDeck(rng: () => number = Math.random, id: RuleSetId = classic): Card[] {
   const deck: Card[] = [];
   for (const suit of SUITS) {
     for (const rank of RANKS) {
+      if (id === six && rank < 6) continue;
       deck.push({ suit, rank });
     }
   }
@@ -77,16 +79,20 @@ export function createDeck(rng: () => number = Math.random): Card[] {
 export function createTableState(
   roomId: string,
   smallBlind: number = DEFAULT_SMALL_BLIND,
-  bigBlind: number = DEFAULT_BIG_BLIND,
+  bigBlind: number | undefined = undefined,
   startingChips: number = STARTING_CHIPS,
   turnTimeoutSec: number = DEFAULT_TURN_TIMEOUT_SEC,
   allowRebuy: boolean = true,
-  botAutoReveal: boolean = false
+  botAutoReveal: boolean = false,
+  ruleSetId: RuleSetId = classic
 ): TableState {
+  bigBlind ??= ruleSetId === six ? 10 : DEFAULT_BIG_BLIND;
   const safeStarting = Math.max(bigBlind * 5, Math.floor(startingChips || STARTING_CHIPS));
   const safeTurnTimeoutSec = sanitizeTurnTimeoutSec(turnTimeoutSec);
   return {
     roomId,
+    ruleSetId,
+    rulesRevision: 0,
     hostId: null,
     phase: 'waiting',
     handNumber: 0,
@@ -221,8 +227,8 @@ export function resolveNextHandSeats(state: TableState): NextBlindPreview {
 
   return {
     dealerSeatIndex: dealer.seatIndex,
-    smallBlindSeatIndex: sb.seatIndex,
-    bigBlindSeatIndex: bb.seatIndex,
+    smallBlindSeatIndex: state.ruleSetId === six ? null : sb.seatIndex,
+    bigBlindSeatIndex: state.ruleSetId === six ? null : bb.seatIndex,
   };
 }
 
@@ -236,6 +242,7 @@ export function resolveNextHandSeats(state: TableState): NextBlindPreview {
 export function resolveNextHandStarter(
   state: {
     phase: TableState['phase'];
+    needsHostStart?: boolean;
     hostId: string | null;
     dealerSeatIndex: number;
     players: Array<{ id: string; name: string; seatIndex: number; isBot: boolean; connected: boolean }>;
@@ -253,7 +260,7 @@ export function resolveNextHandStarter(
         ? state.dealerSeatIndex
         : (previewDealerSeatIndex ?? null);
 
-  if (effectiveDealerSeat !== null && effectiveDealerSeat >= 0) {
+  if (!state.needsHostStart && effectiveDealerSeat !== null && effectiveDealerSeat >= 0) {
     const dealer = state.players.find((p) => p.seatIndex === effectiveDealerSeat);
     if (dealer && !dealer.isBot && dealer.connected) {
       return {
@@ -299,6 +306,12 @@ export function updateTableBlindSettings(
     manualBlindTarget?: ManualBlindTarget | null;
   }
 ): { ok: boolean; queued?: boolean; error?: string } {
+  if (
+    state.ruleSetId === six &&
+    (params.manualBlindTarget ||
+      [params.smallBlind, params.bigBlind].some((v) => v !== undefined && !Number.isInteger(v)))
+  )
+    return { ok: false, error: '短牌自动轮庄，前注和按钮盲须为正整数' };
   const hasBlindChange =
     params.smallBlind !== undefined || params.bigBlind !== undefined;
 
@@ -317,12 +330,15 @@ export function updateTableBlindSettings(
       !Number.isFinite(nextBb) ||
       nextSb < 1 ||
       nextSb > 5000 ||
-      nextBb <= nextSb ||
+      nextBb<1 || (state.ruleSetId!==six && nextBb <= nextSb) ||
       nextBb > 10000
     ) {
       return {
         ok: false,
-        error: '小盲须在 1–5000 之间，且大盲须大于小盲（上限 10000）',
+        error:
+          state.ruleSetId === six
+            ? '前注范围 1–5000，按钮盲范围 1–10000'
+            : '小盲须在 1–5000 之间，且大盲须大于小盲（上限 10000）',
       };
     }
   }
@@ -441,8 +457,8 @@ export function addPlayerToTable(
   }
 
   // Standard 52-card deck supports up to 22 players (22*2 + 5 community + 3 burn = 52)
-  if (state.players.length >= 22) {
-    return { ok: false, error: '当前牌桌人数已达标准扑克牌组上限（22 人）' };
+  if (state.players.length >= (state.ruleSetId === six ? 14 : 22)) {
+    return { ok: false, error: '当前牌桌人数已达该玩法上限' };
   }
 
   const usedSeats = new Set(state.players.map((p) => p.seatIndex));
@@ -654,7 +670,20 @@ function recordActionAndPot(
     timestamp: number;
   }
 ): void {
+  const actor = state.players.find((p) => p.id === params.playerId);
   const actionItem: HandReplayAction = {
+    forced:
+      params.actionType !== 'blind'
+        ? undefined
+        : params.actionLabel.startsWith('前注')
+          ? 'ante'
+          : params.actionLabel.startsWith('按钮盲')
+            ? 'button'
+            : params.actionLabel.startsWith('小盲')
+              ? 'sb'
+              : 'bb',
+    streetTotal: actor?.currentBet,
+    handTotal: actor?.totalContributed,
     street: state.phase,
     playerId: params.playerId,
     playerName: params.playerName,
@@ -779,6 +808,9 @@ export function startNewHand(
   now: number = Date.now(),
   options: EngineOptions = {}
 ): { ok: boolean; error?: string } {
+  if (state.phase !== 'waiting' && state.phase !== 'showdown') return { ok: false, error: '牌局已开始' };
+  const short = state.ruleSetId === six;
+  if (state.players.length > (short ? 14 : 22)) return { ok: false, error: '人数超限' };
   if (state.isPaused) {
     return { ok: false, error: '牌局已暂停，请先继续牌局' };
   }
@@ -793,6 +825,12 @@ export function startNewHand(
     state.pendingBlinds = null;
   }
 
+  state.handRules = Object.freeze({
+    ruleSetId: state.ruleSetId ?? classic,
+    rulesRevision: state.rulesRevision ?? 0,
+    smallBlind: state.smallBlind,
+    bigBlind: state.bigBlind,
+  });
   state.handNumber += 1;
   state.phase = 'preflop';
   state.allInRunout = false;
@@ -811,7 +849,8 @@ export function startNewHand(
   state.currentHandActions = [];
   state.currentHandVpipIds = [];
   state.currentHandRecorded = false;
-  state.deck = createDeck(rng);
+  state.needsHostStart = false;
+  state.deck = createDeck(rng, state.ruleSetId);
 
   for (const p of state.players) {
     p.holeCards = [];
@@ -834,23 +873,30 @@ export function startNewHand(
   const bbPlayer = state.players.find((p) => p.seatIndex === resolvedSeats.bigBlindSeatIndex)!;
 
   state.dealerSeatIndex = dealer.seatIndex;
-  state.smallBlindSeatIndex = sbPlayer.seatIndex;
-  state.bigBlindSeatIndex = bbPlayer.seatIndex;
+  if (short) {
+    state.smallBlindSeatIndex = state.bigBlindSeatIndex = null;
+    for (const p of eligible) postBlind(state, p, state.smallBlind, '前注', now);
+    postBlind(state, dealer, state.bigBlind, '按钮盲', now);
+    state.currentBet = state.bigBlind;
+  } else {
+    state.smallBlindSeatIndex = sbPlayer.seatIndex;
+    state.bigBlindSeatIndex = bbPlayer.seatIndex;
 
-  postBlind(state, sbPlayer, state.smallBlind, '小盲', now);
-  postBlind(state, bbPlayer, state.bigBlind, '大盲', now);
+    postBlind(state, sbPlayer, state.smallBlind, '小盲', now);
+    postBlind(state, bbPlayer, state.bigBlind, '大盲', now);
 
-  // Official No-Limit Hold'em: in 3+ player pots, opening call remains full bigBlind even if BB is short-stacked all-in.
-  // In heads-up, SB only needs to match BB's actual posted blind if BB is short all-in.
-  state.currentBet =
-    eligible.length === 2
-      ? Math.max(sbPlayer.currentBet, bbPlayer.currentBet)
-      : state.bigBlind;
+    // Official No-Limit Hold'em: in 3+ player pots, opening call remains full bigBlind even if BB is short-stacked all-in.
+    // In heads-up, SB only needs to match BB's actual posted blind if BB is short all-in.
+    state.currentBet =
+      eligible.length === 2 ? Math.max(sbPlayer.currentBet, bbPlayer.currentBet) : state.bigBlind;
+  }
   state.lastFullBet = state.currentBet;
 
   // Deal 2 hole cards clockwise starting from Small Blind (first active seat left of Dealer)
   const inHandSorted = getSortedPlayers(state).filter((p) => p.inHand);
-  const sbIdx = inHandSorted.findIndex((p) => p.seatIndex === sbPlayer.seatIndex);
+  const sbIdx = short
+    ? (inHandSorted.indexOf(dealer) + 1) % inHandSorted.length
+    : inHandSorted.findIndex((p) => p.seatIndex === sbPlayer.seatIndex);
   const dealOrder =
     sbIdx >= 0
       ? [...inHandSorted.slice(sbIdx), ...inHandSorted.slice(0, sbIdx)]
@@ -863,11 +909,16 @@ export function startNewHand(
     }
   }
 
-  pushLog(state, `--- 第 ${state.handNumber} 局开始 (盲注 ${state.smallBlind}/${state.bigBlind}) ---`);
+  pushLog(
+    state,
+    `--- 第 ${state.handNumber} 局开始 (${short ? '前注/按钮盲' : '盲注'} ${state.smallBlind}/${state.bigBlind}) ---`
+  );
 
   // Determine first actor preflop
-  const firstCandidate =
-    eligible.length === 2
+  adjustLoneActor(state);
+  const firstCandidate = short
+    ? findNextSeatPlayer(state.players, dealer.seatIndex, (p) => p.inHand && !p.allIn)
+    : eligible.length === 2
       ? sbPlayer
       : findNextSeatPlayer(state.players, bbPlayer.seatIndex, (p) => p.inHand && !p.folded && !p.allIn);
 
@@ -901,7 +952,7 @@ function postBlind(
 ): void {
   const actual = Math.min(player.chips, amount);
   player.chips -= actual;
-  player.currentBet += actual;
+  if (label !== '前注') player.currentBet += actual;
   player.totalContributed += actual;
   state.pot += actual;
   if (player.chips === 0) {
@@ -955,7 +1006,7 @@ export function getAvailableActions(state: TableState, playerId: string): Availa
     maxTotalBet,
     isOpeningBet ? state.bigBlind : state.currentBet + state.minRaise
   );
-  const canRaise = !isRaiseLocked && maxTotalBet > state.currentBet;
+  const canRaise = (state.ruleSetId!==six||countPlayersAbleToAct(state)>1) && !isRaiseLocked && maxTotalBet > state.currentBet;
 
   return {
     canFold: true,
@@ -986,6 +1037,9 @@ export function applyPlayerAction(
 
   const player = state.players.find((p) => p.id === playerId)!;
 
+  const cap = player.totalContributed + available.callAmount;
+  const contestablePot = [...state.players.map(p => p.totalContributed), ...(state.deadContributions ?? [])]
+    .reduce((sum, value) => sum + Math.min(cap, value), 0);
   if (action.type === 'fold') {
     player.folded = true;
     player.actedThisRound = true;
@@ -1076,7 +1130,7 @@ export function applyPlayerAction(
 
     const prevCurrentBet = state.currentBet;
     const isOpeningBet = prevCurrentBet === 0;
-    const deltaFromFullBet = clampedTarget - state.lastFullBet;
+    const deltaFromFullBet = clampedTarget - prevCurrentBet;
     const isFullRaise = isOpeningBet
       ? clampedTarget >= state.bigBlind
       : deltaFromFullBet >= state.minRaise;
@@ -1106,20 +1160,12 @@ export function applyPlayerAction(
           }
         }
       } else {
-        // WSOP/TDA Rule 47: an incomplete (short) all-in raise does NOT lower minRaise
-        // and does NOT reopen raising for players who already acted on the last full bet.
-        for (const other of state.players) {
-          if (
-            other.id !== player.id &&
-            other.inHand &&
-            !other.folded &&
-            !other.allIn &&
-            other.actedThisRound &&
-            !state.raiseLockedPlayerIds.includes(other.id)
-          ) {
-            state.raiseLockedPlayerIds.push(other.id);
-          }
-        }
+        state.raiseLockedPlayerIds = state.players
+          .filter(
+            (p) => p.actedThisRound && !p.allIn && !p.folded && clampedTarget - p.currentBet < state.minRaise
+          )
+          .map((p) => p.id);
+
       }
     }
 
@@ -1149,6 +1195,8 @@ export function applyPlayerAction(
     return { ok: false, error: '未知操作类型' };
   }
 
+  const logged = state.currentHandActions.at(-1);
+  if (logged?.playerId === playerId) logged.optionsBefore = { ...available, contestablePot };
   return advanceAfterAction(state, player.seatIndex, now, options);
 }
 
@@ -1164,9 +1212,10 @@ function checkAndAdvanceAfterPassiveFold(
 
   // If a passive fold reduced able-to-act players below 2 and all remaining bets are matched,
   // avoid prompting a lone non-all-in player into a dry street — advance into all-in runout/showdown.
+  adjustLoneActor(state)
   const ableToAct = state.players.filter((p) => p.inHand && !p.folded && !p.allIn);
   const pendingActors = ableToAct.filter(
-    (p) => !p.actedThisRound || p.currentBet < state.currentBet
+    (p) => (ableToAct.length > 1 && !p.actedThisRound) || p.currentBet < state.currentBet
   );
   if (ableToAct.length < 2 && pendingActors.length === 0) {
     if (options.stepAllIn && state.phase !== 'river') {
@@ -1192,9 +1241,10 @@ function advanceAfterAction(
   }
 
   // 2. Check if betting round is complete
+  adjustLoneActor(state)
   const ableToAct = state.players.filter((p) => p.inHand && !p.folded && !p.allIn);
   const pendingActors = ableToAct.filter(
-    (p) => !p.actedThisRound || p.currentBet < state.currentBet
+    (p) => (ableToAct.length > 1 && !p.actedThisRound) || p.currentBet < state.currentBet
   );
 
   if (pendingActors.length > 0) {
@@ -1456,9 +1506,12 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
 
   const record: HandReplayRecord = {
     handNumber: state.handNumber,
+    ruleSetId: state.ruleSetId,
+    rulesRevision: state.rulesRevision,
     timestamp: now,
     smallBlind: state.smallBlind,
     bigBlind: state.bigBlind,
+    ...state.handRules,
     pot: state.pot,
     dealerSeatIndex: state.dealerSeatIndex,
     smallBlindSeatIndex: state.smallBlindSeatIndex,
@@ -1569,7 +1622,13 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
 
   const evals = new Map<string, ReturnType<typeof evaluateBestHand>>();
   for (const p of contenders) {
-    evals.set(p.id, evaluateBestHand([...p.holeCards, ...state.communityCards]));
+    evals.set(
+      p.id,
+      evaluateBestHand(
+        [...p.holeCards, ...state.communityCards],
+        state.handRules?.ruleSetId ?? state.ruleSetId
+      )
+    );
   }
 
   const deadContribs = (state.deadContributions ?? []).filter((c) => c > 0);
@@ -1798,7 +1857,10 @@ export function sanitizeTableForPlayer(
     const holeCards = revealCards && p.holeCards.length > 0 ? p.holeCards : null;
     const handEvaluation =
       holeCards && holeCards.length === 2 && !p.folded
-        ? evaluateBestHand([...holeCards, ...state.communityCards])
+        ? evaluateBestHand(
+            [...holeCards, ...state.communityCards],
+            state.handRules?.ruleSetId ?? state.ruleSetId
+          )
         : null;
 
     return {
@@ -1831,7 +1893,10 @@ export function sanitizeTableForPlayer(
   const viewer = state.players.find((p) => p.id === viewerId);
   const myHandEvaluation =
     viewer && viewer.holeCards.length === 2 && !viewer.folded
-      ? evaluateBestHand([...viewer.holeCards, ...state.communityCards])
+      ? evaluateBestHand(
+          [...viewer.holeCards, ...state.communityCards],
+          state.handRules?.ruleSetId ?? state.ruleSetId
+        )
       : null;
 
   const alreadyPublicContender = Boolean(
@@ -1851,10 +1916,15 @@ export function sanitizeTableForPlayer(
       : state.handHistory.map((h) => sanitizeHandReplayRecord(h, viewerId));
 
   return {
+    handRules: state.handRules,
     roomId: state.roomId,
+    needsHostStart: state.needsHostStart,
+    modeStakes: state.modeStakes,
     hostId: state.hostId,
     phase: state.phase,
     handNumber: state.handNumber,
+    ruleSetId: state.ruleSetId,
+    rulesRevision: state.rulesRevision,
     smallBlind: state.smallBlind,
     bigBlind: state.bigBlind,
     startingChips: state.startingChips,
@@ -1892,4 +1962,63 @@ export function sanitizeTableForPlayer(
     myAvailableActions: getAvailableActions(state, viewerId),
     myHandEvaluation,
   };
+}
+
+export function switchRules(t: TableState, actor: string, id: RuleSetId, revision: number): string | null {
+  if (t.hostId !== actor) return '仅房主可以切换玩法';
+  if (id !== six && id !== classic) return '玩法未知，请升级客户端';
+  if (id === t.ruleSetId && revision === (t.rulesRevision ?? 0) - 1 && revision >= 0) return null;
+  if (revision !== t.rulesRevision) return '规则版本已过期，请刷新';
+  if (t.ruleSetId === id) return null;
+  if (
+    (t.phase !== 'waiting' && !(t.phase === 'showdown' && t.currentHandRecorded)) ||
+    t.nextHandAt != null ||
+    t.allInRunout
+  )
+    return '请等结算完成并暂停自动开局';
+  if (t.players.length > (id === six ? 14 : 22)) return '人数超过目标玩法上限';
+  const old = t.ruleSetId ?? classic;
+  const [sb, bb] = t.modeStakes?.[id] ?? [10, id === six ? 10 : 20];
+  if (
+    !Number.isInteger(sb) ||
+    !Number.isInteger(bb) ||
+    sb < 1 ||
+    bb < 1 ||
+    sb > 5000 ||
+    bb > 10000 ||
+    (id === classic && bb <= sb)
+  )
+    return '注额无效';
+  (t.modeStakes ??= {})[old] = [
+    t.pendingBlinds?.smallBlind ?? t.smallBlind,
+    t.pendingBlinds?.bigBlind ?? t.bigBlind,
+  ];
+  (t.modeStats ??= {})[old] = t.playerStats;
+  t.playerStats = t.modeStats[id] ?? {};
+  Object.assign(t, {
+    ruleSetId: id,
+    rulesRevision: revision + 1,
+    smallBlind: sb,
+    bigBlind: bb,
+    pendingBlinds: null,
+    manualBlindTarget: null,
+    autoNextHandEnabled: false,
+    needsHostStart: true,
+    pausedNextHandRemainingMs: null,
+    smallBlindSeatIndex: null,
+    bigBlindSeatIndex: null,
+  });
+  pushLog(
+    t,
+    id === six
+      ? '下一局切换为短牌，前注 / 按钮盲 ' + sb + '/' + bb
+      : '下一局切换为长牌，小盲 / 大盲 ' + sb + '/' + bb
+  );
+  return null;
+}
+
+function adjustLoneActor(state: TableState) {
+  const live = state.players.filter((p) => p.inHand && !p.folded);
+  if (live.filter((p) => !p.allIn).length === 1)
+    state.currentBet = Math.max(...live.map((p) => p.currentBet));
 }

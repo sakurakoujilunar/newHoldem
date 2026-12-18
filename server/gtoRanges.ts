@@ -1,3 +1,4 @@
+import { validateCards, classic, six, type RuleSetId } from '../src/shared/rules';
 /**
  * GTO Texas Hold'em Strategy Tables, Board Texture Analyzer, Blocker Evaluator,
  * and Zero-Allocation 7-Card Monte Carlo Equity Simulator.
@@ -263,7 +264,7 @@ export function evaluateBlockers(
 
 const WHEEL_MASK = (1 << 12) | (1 << 3) | (1 << 2) | (1 << 1) | 1; // A-5-4-3-2
 
-function highestStraightBit(mask: number): number {
+function highestStraightBit(mask: number, short: boolean): number {
   // Returns high rank index 4..12 (representing 6..A) or 3 (representing 5-high wheel), or -1
   for (let top = 12; top >= 4; top--) {
     const pattern = 0x1f << (top - 4);
@@ -271,6 +272,7 @@ function highestStraightBit(mask: number): number {
       return top;
     }
   }
+  if (short) return (mask & 0x10f0) === 0x10f0 ? 7 : -1;
   if ((mask & WHEEL_MASK) === WHEEL_MASK) {
     return 3; // 5-high wheel (rank 5 -> index 3)
   }
@@ -309,7 +311,12 @@ const SCRATCH_SUIT_COUNTS = new Int32Array(4);
  * Evaluates exact 5-to-7-card Texas Hold'em hand rank in O(1) without enumerating 21 combinations.
  * Strictly order-preserving with official Texas Hold'em rules (including A-2-3-4-5 wheel).
  */
-export function evaluateCardsFast(cardInts: Int32Array | number[], count: number): number {
+export function evaluateCardsFast(
+  cardInts: Int32Array | number[],
+  count: number,
+  rule: RuleSetId = classic
+): number {
+  const short = rule === six;
   SCRATCH_RANK_COUNTS.fill(0);
   SCRATCH_SUIT_MASKS.fill(0);
   SCRATCH_SUIT_COUNTS.fill(0);
@@ -320,6 +327,8 @@ export function evaluateCardsFast(cardInts: Int32Array | number[], count: number
     const suit = (id / 13) | 0;
     const r = id - suit * 13; // 0..12 (2..A)
     const bit = 1 << r;
+    if (id < 0 || id > 51 || !Number.isInteger(id) || (short && r < 4) || SCRATCH_SUIT_MASKS[suit] & bit)
+      throw Error('非法或重复牌');
     SCRATCH_RANK_COUNTS[r]++;
     SCRATCH_SUIT_MASKS[suit] |= bit;
     SCRATCH_SUIT_COUNTS[suit]++;
@@ -335,7 +344,7 @@ export function evaluateCardsFast(cardInts: Int32Array | number[], count: number
     }
   }
   if (flushSuit !== -1) {
-    const sfHigh = highestStraightBit(SCRATCH_SUIT_MASKS[flushSuit]);
+    const sfHigh = highestStraightBit(SCRATCH_SUIT_MASKS[flushSuit], short);
     if (sfHigh !== -1) {
       const cat = sfHigh === 12 ? 9 : 8;
       return (cat << 20) | ((sfHigh + 2) << 16);
@@ -372,16 +381,16 @@ export function evaluateCardsFast(cardInts: Int32Array | number[], count: number
   // 4. Full House
   if (trip1 !== -1 && (trip2 !== -1 || pair1 !== -1)) {
     const fhPair = trip2 !== -1 ? Math.max(trip2, pair1) : pair1;
-    return (6 << 20) | ((trip1 + 2) << 16) | ((fhPair + 2) << 12);
+    return ((short ? 5 : 6) << 20) | ((trip1 + 2) << 16) | ((fhPair + 2) << 12);
   }
 
   // 5. Flush
   if (flushSuit !== -1) {
-    return (5 << 20) | topKFromMask(SCRATCH_SUIT_MASKS[flushSuit], 5);
+    return ((short ? 6 : 5) << 20) | topKFromMask(SCRATCH_SUIT_MASKS[flushSuit], 5);
   }
 
   // 6. Straight
-  const stHigh = highestStraightBit(allRankMask);
+  const stHigh = highestStraightBit(allRankMask, short);
   if (stHigh !== -1) {
     return (4 << 20) | ((stHigh + 2) << 16);
   }
@@ -413,20 +422,33 @@ export function evaluateCardsFast(cardInts: Int32Array | number[], count: number
  * Runs 160 rollouts in < 2ms using zero-allocation integer evaluation.
  * Supports optional range bias (stronger villain range when facing aggressive bets).
  */
-export function estimatePostflopEquity(params: {
+export function estimatePostflopEquity(params: Parameters<typeof equityStats>[0]) {
+  if (params.holeCards.length < 2 || params.board.length < 3) return 0.5;
+  return equityStats({ ...params, villainTightness: params.villainTightness ?? 0.25 }).equity;
+}
+export function equityStats(params: {
+  ruleSetId?: RuleSetId;
+  exact?: boolean;
   holeCards: Card[];
   board: Card[];
   opponentCount: number;
   villainTightness?: number; // 0 = random hand, 0.35 = reasonable defending range, 0.65 = strong value/betting range
   iterations?: number;
   rng?: () => number;
-}): number {
-  const { holeCards, board } = params;
-  if (holeCards.length < 2 || board.length < 3) return 0.5;
-
-  const opponents = Math.max(1, Math.min(5, params.opponentCount));
-  const iterations = Math.max(40, Math.min(400, params.iterations ?? 160));
-  const villainTightness = Math.max(0, Math.min(0.85, params.villainTightness ?? 0.25));
+}) {
+  const { holeCards, board, ruleSetId: rule = classic, opponentCount: opponents } = params;
+  validateCards([...holeCards, ...board], rule);
+  if (
+    holeCards.length !== 2 ||
+    board.length > 5 ||
+    !Number.isInteger(opponents) ||
+    opponents < 1 ||
+    opponents > (rule === six ? 13 : 21)
+  )
+    throw Error('无效对局');
+  const exact = opponents === 1 && (board.length === 5 || (params.exact && board.length >= 3));
+  const iterations = Math.max(1, Math.min(100000, params.iterations ?? 160));
+  const villainTightness = Math.max(0, Math.min(0.85, params.villainTightness ?? 0));
   const rng = params.rng ?? Math.random;
 
   const dead = new Uint8Array(52);
@@ -447,31 +469,27 @@ export function estimatePostflopEquity(params: {
   const remainingDeck = new Int32Array(52 - 2 - board.length);
   let remLen = 0;
   for (let id = 0; id < 52; id++) {
-    if (!dead[id]) {
+    if (!dead[id] && (rule !== six || id % 13 >= 4)) {
       remainingDeck[remLen++] = id;
     }
   }
 
   const runoutNeeded = 5 - board.length;
   const neededCards = runoutNeeded + opponents * 2;
-  if (remLen < neededCards) return 0.5;
+  if (remLen < neededCards) throw Error('牌堆不足');
 
   let equitySum = 0;
   let totalWeight = 0;
 
-  for (let iter = 0; iter < iterations; iter++) {
-    // Partial Fisher-Yates shuffle for only the cards needed in this rollout
-    for (let k = 0; k < neededCards; k++) {
-      const j = k + Math.floor(rng() * (remLen - k));
-      const tmp = remainingDeck[k];
-      remainingDeck[k] = remainingDeck[j];
-      remainingDeck[j] = tmp;
-    }
-
+  let wins = 0,
+    ties = 0,
+    samples = 0;
+  function tally() {
+    samples++;
     for (let r = 0; r < runoutNeeded; r++) {
       heroHand[2 + board.length + r] = remainingDeck[r];
     }
-    const heroScore = evaluateCardsFast(heroHand, 7);
+    const heroScore = evaluateCardsFast(heroHand, 7, rule);
 
     // Copy board into oppHand[2..6]
     for (let b = 0; b < 5; b++) {
@@ -479,6 +497,7 @@ export function estimatePostflopEquity(params: {
     }
 
     let bestOppScore = -1;
+    let equal = 0;
     let oppQualityWeight = 1;
 
     for (let o = 0; o < opponents; o++) {
@@ -486,7 +505,8 @@ export function estimatePostflopEquity(params: {
       const c2 = remainingDeck[runoutNeeded + o * 2 + 1];
       oppHand[0] = c1;
       oppHand[1] = c2;
-      const oScore = evaluateCardsFast(oppHand, 7);
+      const oScore = evaluateCardsFast(oppHand, 7, rule);
+      if (oScore === heroScore) equal++;
       if (oScore > bestOppScore) {
         bestOppScore = oScore;
       }
@@ -508,11 +528,41 @@ export function estimatePostflopEquity(params: {
 
     totalWeight += oppQualityWeight;
     if (heroScore > bestOppScore) {
+      wins += oppQualityWeight;
       equitySum += oppQualityWeight;
     } else if (heroScore === bestOppScore) {
-      equitySum += oppQualityWeight * 0.5;
+      ties += oppQualityWeight;
+      equitySum += oppQualityWeight / (1 + equal);
     }
   }
 
-  return totalWeight > 0 ? equitySum / totalWeight : 0.5;
+  const swap = (i: number, j: number) => {
+    const tmp = remainingDeck[i];
+    remainingDeck[i] = remainingDeck[j];
+    remainingDeck[j] = tmp;
+  };
+  if (exact) {
+    const pool = remainingDeck.slice(0, remLen);
+    function enumerate(k: number) {
+      if (k === neededCards) return tally();
+      const start = k === runoutNeeded + 1 || (k === 1 && runoutNeeded === 2) ? remainingDeck[k - 1] + 1 : 0;
+      for (const card of pool) {
+        if (card < start || remainingDeck.subarray(0, k).includes(card)) continue;
+        remainingDeck[k] = card;
+        enumerate(k + 1);
+      }
+    }
+    enumerate(0);
+  } else
+    for (let i = 0; i < iterations; i++) {
+      for (let k = 0; k < neededCards; k++) swap(k, k + Math.floor(rng() * (remLen - k)));
+      tally();
+    }
+  return {
+    samples,
+    method: exact ? '穷举' : '抽样',
+    win: wins / totalWeight,
+    tie: ties / totalWeight,
+    equity: equitySum / totalWeight,
+  };
 }

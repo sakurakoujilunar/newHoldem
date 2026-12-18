@@ -138,7 +138,7 @@ export function GtoSpotInspector({
 
   // Hydrate live server 3-tier GTO solver (POST /api/gto/spot-analysis)
   useEffect(() => {
-    if (!activeEntry) {
+    if (!activeEntry || report.ruleSetId === 'shortdeck-v1') {
       setServerSpotData(null);
       return;
     }
@@ -165,7 +165,7 @@ export function GtoSpotInspector({
 
   // Hydrate live server Bayesian RNR Node-Lock solver (POST /api/gto/node-lock)
   useEffect(() => {
-    if (!activeEntry || viewMode !== 'nodelock') {
+    if (!activeEntry || report.ruleSetId === 'shortdeck-v1' || viewMode !== 'nodelock') {
       setServerExploit(null);
       return;
     }
@@ -326,19 +326,19 @@ export function GtoSpotInspector({
           {/* Unboxed 5-Column Hairline EV & Range Geometry Ledger */}
           <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] border-y border-white/[0.08] py-3">
             <div className="pb-2.5 sm:pb-0 sm:pr-3">
-              <div className="text-[10px] text-[#7E8883]">EV Loss 五级评级</div>
+              <div className="text-[10px] text-[#7E8883]">决策偏差评级</div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span
                   className={`font-mono-num text-sm font-bold leading-none ${EV_GRADE_COLOR[workbench.evGrade]}`}
                 >
-                  {workbench.evLossBB > 0 ? `-${workbench.evLossBB.toFixed(2)} BB` : '0.00 BB'}
+
                 </span>
                 <span className={`text-[11px] font-semibold ${EV_GRADE_COLOR[workbench.evGrade]}`}>
                   {workbench.evGradeLabel}
                 </span>
               </div>
               <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
-                占底池 {workbench.evLossPctPot}%
+                经验评级
               </div>
             </div>
 
@@ -406,7 +406,7 @@ export function GtoSpotInspector({
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)]">
             <RangeStrategyMatrix
               cells={workbench.gtoMatrix}
-              title={`${workbench.streetLabel} GTO 均衡范围矩阵 (13×13)`}
+              title={`${workbench.streetLabel} ${report.ruleSetId==='shortdeck-v1'?'短牌参考矩阵 (9×9)':'长牌参考矩阵 (13×13)'}`}
               subtitle={`${workbench.heroPosition} 视角`}
               mode="gto"
               heroCanonicalHand={workbench.heroCanonicalHand}
@@ -417,10 +417,9 @@ export function GtoSpotInspector({
               {/* Action EV & Frequency Breakdown Table */}
               <div className="space-y-2.5">
                 <div className="flex items-baseline justify-between">
-                  <h4 className="text-xs font-semibold text-[#EAE6DC]">动作频次与期望收益 (EV)</h4>
+                  <h4 className="text-xs font-semibold text-[#EAE6DC]">参考动作频次</h4>
                   <span className="font-mono-num text-[10px] text-[#7E8883]">
-                    最优 {workbench.bestActionEvBB >= 0 ? '+' : ''}
-                    {workbench.bestActionEvBB.toFixed(2)} BB
+                    策略估算
                   </span>
                 </div>
 
@@ -469,7 +468,7 @@ export function GtoSpotInspector({
                                 opt.evBB >= 0 ? 'text-[#8CC9AA]' : 'text-[#E07A7A]'
                               }`}
                             >
-                              {opt.evBB >= 0 ? `+${opt.evBB.toFixed(2)}` : opt.evBB.toFixed(2)} BB
+                              {opt.isRecommended?'推荐':''}
                             </span>
                           </div>
                         </div>
@@ -625,7 +624,7 @@ export function GtoSpotInspector({
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-[#9AA5A0]">观测样本量 n（贝叶斯先验 κ=16 收缩）</span>
                   <span className="font-mono-num text-[#8CC9AA]">
-                    {sampleHands} 手 · 剥削权重{' '}
+                    {inferred.targetOpponent?'推演样本':'假设样本'} {sampleHands} 手 · 剥削权重{' '}
                     {Math.round(workbench.exploit.bayesianRead.confidenceWeight * 100)}%
                   </span>
                 </div>
@@ -651,7 +650,7 @@ export function GtoSpotInspector({
                 {workbench.exploit.bayesianRead.observedPct}%
               </div>
               <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
-                GTO 基准 {workbench.exploit.bayesianRead.gtoBaselinePct}%
+                参考基准 {workbench.exploit.bayesianRead.gtoBaselinePct}%
               </div>
             </div>
 
@@ -681,15 +680,15 @@ export function GtoSpotInspector({
             </div>
 
             <div className="pt-2.5 pl-3 sm:pt-0 sm:pl-3">
-              <div className="text-[10px] text-[#7E8883]">Node-Lock 预期 EV 增益</div>
+              <div className="text-[10px] text-[#7E8883]">Node-Lock 推演</div>
               <div
                 data-testid="nodelock-ev-gain"
                 className="mt-1 font-mono-num text-sm font-bold text-[#8CC9AA]"
               >
-                +{workbench.exploit.evGainBB.toFixed(2)} BB
+                频率偏移
               </div>
               <div className="mt-1 font-mono-num text-[10px] text-[#7D8782]">
-                相对 GTO +{workbench.exploit.evGainPctPot}% 池
+                基于所选假设
               </div>
             </div>
           </div>
@@ -722,7 +721,7 @@ export function GtoSpotInspector({
                         : 'text-[#7E8883] hover:text-white'
                     }`}
                   >
-                    对照 GTO 基准
+                    对照 参考基准
                   </button>
                 </div>
                 <span className="text-[10px] text-[#7E8883]">
@@ -739,7 +738,7 @@ export function GtoSpotInspector({
                 title={
                   matrixCompareMode === 'exploit'
                     ? `Node-Lock 剥削矩阵 · ${NODE_LOCK_PRESETS[presetId].shortLabel}`
-                    : 'GTO 均衡基准矩阵'
+                    : '参考策略矩阵'
                 }
                 mode={matrixCompareMode}
                 heroCanonicalHand={workbench.heroCanonicalHand}
@@ -752,7 +751,7 @@ export function GtoSpotInspector({
               <div className="space-y-2.5">
                 <div className="flex items-baseline justify-between">
                   <h4 className="text-xs font-semibold text-[#EAE6DC]">
-                    GTO 均衡 vs 剥削反制频率对照
+                    参考策略与反制频率对照
                   </h4>
                   <span className="font-mono-num text-[10px] text-[#7E8883]">
                     {workbench.heroCanonicalHand ?? '全范围均值'}

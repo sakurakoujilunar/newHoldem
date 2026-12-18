@@ -1,3 +1,4 @@
+import { stakes, type RuleSetId } from '../shared/rules';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
@@ -83,6 +84,7 @@ interface PokerTableProps {
   onOpenPersonalInsights: () => void;
   onFetchSessionReview: (bookmarkedHandNumbers: number[]) => Promise<SessionReviewFetchResult>;
   onLeaveRoom: () => void;
+  onSwitchRules: (id: RuleSetId) => void;
   onStartHand: () => void;
   onRevealCards: () => void;
   onToggleAutoNext: (enabled: boolean) => void;
@@ -144,6 +146,7 @@ export function PokerTable({
   onOpenPersonalInsights,
   onFetchSessionReview,
   onLeaveRoom,
+  onSwitchRules,
   onStartHand,
   onRevealCards,
   onToggleAutoNext,
@@ -253,7 +256,7 @@ export function PokerTable({
         joinedBatch.push(p.id);
       }
       const label = p.lastActionLabel;
-      const isBlind = label?.startsWith('小盲') || label?.startsWith('大盲');
+      const isBlind = label?.startsWith('前注')||label?.startsWith('按钮盲')||label?.startsWith('小盲') || label?.startsWith('大盲');
       const newlyAllIn = Boolean(prev && !prev.allIn && p.allIn && table.phase !== 'waiting');
       const labelChanged = Boolean(
         prev &&
@@ -502,6 +505,7 @@ export function PokerTable({
     (p) => p.id === table.currentTurnPlayerId
   );
 
+  const short = table.ruleSetId === 'shortdeck-v1';
   const isHost = !table.hostId || table.hostId === myPlayerId;
 
   const hasEnoughPlayersToStart =
@@ -590,7 +594,7 @@ export function PokerTable({
   const canAddBot =
     isHost &&
     (table.phase === 'waiting' || table.phase === 'showdown') &&
-    table.players.length < 22;
+    table.players.length < (short ? 14 : 22);
 
   const allowRebuy = table.allowRebuy !== false;
 
@@ -776,7 +780,7 @@ export function PokerTable({
             >
               <span className="hidden sm:inline text-[#7D8883]">盲注</span>
               <span>
-                {table.smallBlind}/{table.bigBlind}
+                {stakes(table)}
               </span>
               {table.pendingBlinds && (
                 <span className="text-[10px] text-[#8CC9AA]">
@@ -957,7 +961,9 @@ export function PokerTable({
                 {overview.isActiveHand && overview.currentStreetBets > 0 ? (
                   <div className="flex items-baseline gap-2 sm:gap-2.5">
                     <div className="flex items-baseline gap-1">
-                      <span className="text-[11px] text-[#7E8984]">上街底池</span>
+                      <span className="text-[11px] text-[#7E8984]">
+                        {short && table.phase === 'preflop' ? '前注' : '上街底池'}
+                      </span>
                       <span
                         data-testid="previous-street-pot"
                         className="font-mono-num text-xs sm:text-sm font-semibold text-[#C8D3CD]"
@@ -965,7 +971,9 @@ export function PokerTable({
                         {overview.previousStreetPot.toLocaleString()}
                       </span>
                     </div>
-                    <span aria-hidden="true" className="text-white/15">·</span>
+                    <span aria-hidden="true" className="text-white/15">
+                      ·
+                    </span>
                     <div className="flex items-baseline gap-1">
                       <span className="text-[11px] text-[#85908B]">总底池</span>
                       <span
@@ -985,10 +993,7 @@ export function PokerTable({
                 ) : (
                   <div className="flex items-baseline gap-1.5">
                     <span className="text-[11px] text-[#85908B]">底池</span>
-                    <span
-                      data-testid="pot-amount"
-                      className="font-mono-num text-sm font-bold text-[#ECCF8E]"
-                    >
+                    <span data-testid="pot-amount" className="font-mono-num text-sm font-bold text-[#ECCF8E]">
                       {overview.pot.toLocaleString()}
                     </span>
                   </div>
@@ -1063,7 +1068,7 @@ export function PokerTable({
                   <SeatNode
                     key={opp.id}
                     player={opp}
-                    positionLabel={seatPositionMap.get(opp.id)}
+                    positionLabel={short ? undefined : seatPositionMap.get(opp.id)}
                     syncedProfile={oppProfile}
                     isSelf={false}
                     isTurn={table.currentTurnPlayerId === opp.id}
@@ -1111,7 +1116,7 @@ export function PokerTable({
                       return (
                         <div className="font-mono-num text-sm font-bold text-[#F5E4B8]">
                           {mobileStats.isActiveHand && mobileStats.currentStreetBets > 0
-                            ? `上街 ${mobileStats.previousStreetPot.toLocaleString()} · 总池 ${mobileStats.pot.toLocaleString()}`
+                            ? `${short && table.phase === 'preflop' ? '前注' : '上街'} ${mobileStats.previousStreetPot.toLocaleString()} · 总池 ${mobileStats.pot.toLocaleString()}`
                             : `底池 ${mobileStats.pot.toLocaleString()}`}
                         </div>
                       );
@@ -1119,7 +1124,7 @@ export function PokerTable({
                   </div>
                 </div>
                 <div className="text-right font-mono-num text-[11px] text-[#9BC4B2]">
-                  <div>盲注 {table.smallBlind}/{table.bigBlind}</div>
+                  <div>{stakes(table)}</div>
                   {(() => {
                     const activeSb =
                       table.phase === 'waiting'
@@ -1207,6 +1212,11 @@ export function PokerTable({
           {/* Pre-hand / Between-hands Controls */}
           {(table.phase === 'waiting' || table.phase === 'showdown') && (
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+              {isHost&&<button className="rounded border border-[#D4A853]/50 px-3 h-9 text-xs text-[#D4A853] disabled:opacity-40" disabled={isReconnecting||!!table.nextHandAt} onClick={()=>{
+                const id=short?'standard-v1':'shortdeck-v1'
+                const [smallBlind,bigBlind]=table.modeStakes?.[id]??[10,short?20:10]
+                if(window.confirm(stakes({ruleSetId:id,smallBlind,bigBlind})+' · '+(short?'大小盲，葫芦胜同花，A2345 最小顺，最多22人':'全员前注加按钮盲，同花胜葫芦，A6789 最小顺，最多14人')+'。切换后由房主手动开局，确认切换？'))onSwitchRules(id)
+              }}>{table.nextHandAt?'暂停连开后可切换':short?'切换长牌':'切换短牌'}</button>}
               {canStart ? (
                 <button
                   type="button"
@@ -1249,7 +1259,7 @@ export function PokerTable({
                 </button>
               )}
 
-              {table.phase === 'showdown' && canStart && (
+              {table.phase === 'showdown' && isHost && !table.needsHostStart && (
                 <button
                   type="button"
                   data-testid="toggle-auto-next-btn"
@@ -1381,7 +1391,7 @@ export function PokerTable({
           {selfPlayer && (
             <SeatNode
               player={selfPlayer}
-              positionLabel={seatPositionMap.get(selfPlayer.id)}
+              positionLabel={short?undefined:seatPositionMap.get(selfPlayer.id)}
               syncedProfile={resolvePlayerAvatarProfile(
                 selfPlayer,
                 leaderboard,

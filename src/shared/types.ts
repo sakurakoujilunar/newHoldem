@@ -1,3 +1,4 @@
+import type { RuleSetId } from './rules';
 import type {
   AchievementDatesMap,
   AchievementId,
@@ -116,6 +117,10 @@ export interface PotTimelinePoint {
 }
 
 export interface HandReplayAction {
+  optionsBefore?: AvailableActions & { contestablePot: number };
+  forced?: 'ante' | 'button' | 'sb' | 'bb';
+  streetTotal?: number;
+  handTotal?: number;
   street: StreetPhase;
   playerId: string;
   playerName: string;
@@ -140,6 +145,8 @@ export interface HandReplayPlayerSnapshot {
 }
 
 export interface HandReplayRecord {
+  ruleSetId?: RuleSetId;
+  rulesRevision?: number;
   handNumber: number;
   timestamp: number;
   smallBlind: number;
@@ -158,6 +165,7 @@ export interface HandReplayRecord {
 export type DecisionVerdict = 'optimal' | 'acceptable' | 'inaccuracy' | 'mistake';
 
 export interface HandReviewDecisionEvidence {
+  opponentCount?: number;
   potBefore: number;
   toCall: number;
   potOddsPct: number;
@@ -245,6 +253,7 @@ export interface HandReviewSessionContext {
 }
 
 export interface HandReviewReport {
+  ruleSetId?: RuleSetId;
   handNumber: number;
   timestamp: number;
   outcome: 'win' | 'loss' | 'split';
@@ -323,6 +332,12 @@ export interface NextBlindPreview {
 }
 
 export interface TableState {
+  handRules?: Readonly<{ ruleSetId: RuleSetId; rulesRevision: number; smallBlind: number; bigBlind: number }>;
+  modeStakes?: Partial<Record<RuleSetId, [number, number]>>;
+  modeStats?: Partial<Record<RuleSetId, TableState['playerStats']>>;
+  needsHostStart?: boolean;
+  ruleSetId?: RuleSetId;
+  rulesRevision?: number;
   roomId: string;
   hostId: string | null;
   phase: StreetPhase;
@@ -392,6 +407,11 @@ export interface ClientPlayerView {
 }
 
 export interface ClientTableView {
+  handRules?: Readonly<{ ruleSetId: RuleSetId; rulesRevision: number; smallBlind: number; bigBlind: number }>;
+  needsHostStart?: boolean;
+  modeStakes?: TableState['modeStakes'];
+  ruleSetId?: RuleSetId;
+  rulesRevision?: number;
   roomId: string;
   hostId: string | null;
   phase: StreetPhase;
@@ -451,6 +471,8 @@ export interface LeaderboardEntry {
 }
 
 export interface RoomSummary {
+  ruleSetId?: RuleSetId;
+  rulesRevision?: number;
   roomId: string;
   tableName: string;
   playerCount: number;
@@ -491,18 +513,19 @@ export interface PlayerNudgeEvent {
 
 // WebSocket protocol messages
 export type ClientWsMessage =
-    | {
-        type: 'join_room';
-        roomId: string;
-        playerId: string;
-        playerName: string;
-        seatSecret?: string;
-        authToken?: string;
-        avatar?: string;
-        achievements?: AchievementId[];
-        achievementDates?: AchievementDatesMap;
-        equippedAchievement?: EquippedAchievementPref;
-      }
+  | { type: 'switch_rules'; ruleSetId: RuleSetId; rulesRevision: number }
+  | {
+      type: 'join_room';
+      roomId: string;
+      playerId: string;
+      playerName: string;
+      seatSecret?: string;
+      authToken?: string;
+      avatar?: string;
+      achievements?: AchievementId[];
+      achievementDates?: AchievementDatesMap;
+      equippedAchievement?: EquippedAchievementPref;
+    }
   | {
       type: 'update_profile';
       playerName?: string;
@@ -511,6 +534,7 @@ export type ClientWsMessage =
     }
   | {
       type: 'create_room';
+      ruleSetId?: RuleSetId;
       tableName?: string;
       roomId?: string;
       smallBlind?: number;

@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import type { SessionPnlPoint } from '../shared/sessionReview';
 
 interface SessionPnlChartProps {
+  short?: boolean;
   points: SessionPnlPoint[];
   selectedHandNumber: number | null;
   onSelectHand: (handNumber: number) => void;
@@ -16,15 +17,16 @@ const PAD_RIGHT = 20;
 const PAD_TOP = 18;
 const PAD_BOTTOM = 26;
 
-function formatSigned(value: number, unit: PnlUnit): string {
+function formatSigned(value: number, unit: PnlUnit, short: boolean): string {
   const formatted =
     unit === 'chips'
       ? Math.round(value).toLocaleString()
-      : `${Number(value.toFixed(1))} BB`;
+      : `${Number(value.toFixed(1))} ${short ? '按钮盲' : 'BB'}`;
   return value > 0 ? `+${formatted}` : formatted;
 }
 
 export function SessionPnlChart({
+  short=false,
   points,
   selectedHandNumber,
   onSelectHand,
@@ -146,14 +148,14 @@ export function SessionPnlChart({
                       : 'text-[#C6D0CB]'
                 }`}
               >
-                单手 {formatSigned(unit === 'chips' ? activePoint.netChips : activePoint.netBB, unit)}
+                单手 {formatSigned(unit === 'chips' ? activePoint.netChips : activePoint.netBB, unit,short)}
               </span>
               <span aria-hidden="true" className="text-white/20">·</span>
               <span className="font-mono-num text-[#C6D0CB]">
                 累计{' '}
                 {formatSigned(
                   unit === 'chips' ? activePoint.cumulativeChips : activePoint.cumulativeBB,
-                  unit
+                  unit,short
                 )}
               </span>
             </div>
@@ -184,7 +186,7 @@ export function SessionPnlChart({
                 : 'border-transparent text-[#8B9590] hover:text-white'
             }`}
           >
-            BB
+            {short?'按钮盲':'BB'}
           </button>
         </div>
       </div>

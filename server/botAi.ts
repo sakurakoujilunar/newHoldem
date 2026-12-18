@@ -1,3 +1,5 @@
+import { shortScore, shortMix, draws } from '../src/shared/shortStrategy';
+import { equityStats } from './gtoRanges';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { getAvailableActions } from '../src/shared/pokerEngine';
 import type { Card, PlayerAction, TableState } from '../src/shared/types';
@@ -12,11 +14,7 @@ import {
   toCanonicalHandKey,
   type GtoPosition,
 } from './gtoRanges';
-import {
-  NEUTRAL_EXPLOIT_PLAN,
-  type ExploitPlan,
-  type SessionOpponentProfiler,
-} from './opponentProfiler';
+import { NEUTRAL_EXPLOIT_PLAN, type ExploitPlan, type SessionOpponentProfiler } from './opponentProfiler';
 
 export interface BotPersonality {
   name: 'gto_pro' | 'tag' | 'lag' | 'balanced' | 'calling_station';
@@ -267,8 +265,7 @@ export function evaluatePostflopStrength(holeCards: Card[], board: Card[]): numb
     }
     case 2: {
       const holeMatchesBoard =
-        board.some((c) => Number(c.rank) === holeHigh) ||
-        board.some((c) => Number(c.rank) === holeLow);
+        board.some((c) => Number(c.rank) === holeHigh) || board.some((c) => Number(c.rank) === holeLow);
       if (boardHasDoublePair && !holeMatchesBoard && !isPocketPair) {
         base = 0.28 + (holeHigh >= 13 ? 0.08 : 0);
       } else {
@@ -369,10 +366,7 @@ export function resolveGtoPosition(state: TableState, playerSeatIndex: number): 
   if (nonBlindSeats.length <= 1) return 'BTN';
 
   const anchor = state.bigBlindSeatIndex ?? state.dealerSeatIndex;
-  const clockwise = [
-    ...nonBlindSeats.filter((s) => s > anchor),
-    ...nonBlindSeats.filter((s) => s <= anchor),
-  ];
+  const clockwise = [...nonBlindSeats.filter((s) => s > anchor), ...nonBlindSeats.filter((s) => s <= anchor)];
   const distFromBtn = clockwise.length - 1 - clockwise.indexOf(playerSeatIndex);
   if (distFromBtn <= 0) return 'BTN';
   if (distFromBtn === 1) return 'CO';
@@ -382,18 +376,7 @@ export function resolveGtoPosition(state: TableState, playerSeatIndex: number): 
 
 const SQUEEZE_CORE_VALUE = new Set(['AA', 'KK', 'QQ', 'JJ', 'AKs', 'AKo', 'AQs']);
 const SQUEEZE_MERGED = new Set(['TT', '99', 'AJs', 'ATs', 'AQo', 'KQs', 'KJs', 'QJs', 'JTs']);
-const SQUEEZE_BLOCKER_BLUFF = new Set([
-  'A5s',
-  'A4s',
-  'A3s',
-  'A2s',
-  'KTs',
-  'QTs',
-  'T9s',
-  '98s',
-  '87s',
-  '76s',
-]);
+const SQUEEZE_BLOCKER_BLUFF = new Set(['A5s', 'A4s', 'A3s', 'A2s', 'KTs', 'QTs', 'T9s', '98s', '87s', '76s']);
 
 /**
  * Counts preflop cold-callers behind the latest raiser (including fractional short-stack
@@ -423,10 +406,7 @@ export function countPreflopCallersAndLimpers(
     if (pt.street !== 'preflop') continue;
     const nextBet = (actorStreetBet.get(pt.actorId) ?? 0) + pt.amountAdded;
     actorStreetBet.set(pt.actorId, nextBet);
-    if (
-      (pt.actionType === 'raise' || pt.actionType === 'allin') &&
-      nextBet > runningBet
-    ) {
+    if ((pt.actionType === 'raise' || pt.actionType === 'allin') && nextBet > runningBet) {
       runningBet = nextBet;
       preflopRaisesCount += 1;
       if (firstRaiseIdx === -1) {
@@ -443,22 +423,13 @@ export function countPreflopCallersAndLimpers(
 
   if (preflopRaisesCount > 0) {
     for (const p of state.players) {
-      if (
-        !p.inHand ||
-        p.folded ||
-        p.id === botId ||
-        p.id === lastRaiserId
-      ) {
+      if (!p.inHand || p.folded || p.id === botId || p.id === lastRaiserId) {
         continue;
       }
       if (p.currentBet >= callThreshold) {
         callerIds.add(p.id);
         callersCount += 1;
-      } else if (
-        preflopRaisesCount === 1 &&
-        p.allIn &&
-        p.currentBet > state.bigBlind
-      ) {
+      } else if (preflopRaisesCount === 1 && p.allIn && p.currentBet > state.bigBlind) {
         callerIds.add(p.id);
         callersCount += Math.min(1, p.currentBet / Math.max(1, state.currentBet));
       }
@@ -514,13 +485,7 @@ export function computePreflopOpenSizeBB(params: {
   effectiveStackBB: number;
   targetArchetype?: string;
 }): number {
-  const {
-    position,
-    inHandCount,
-    limpersCount,
-    effectiveStackBB,
-    targetArchetype,
-  } = params;
+  const { position, inHandCount, limpersCount, effectiveStackBB, targetArchetype } = params;
   const isOop = position === 'SB' || position === 'BB';
 
   if (limpersCount > 0) {
@@ -535,12 +500,7 @@ export function computePreflopOpenSizeBB(params: {
   } else if (inHandCount <= 5) {
     baseBB = isOop ? 3.0 : 2.5;
   } else {
-    baseBB =
-      isOop
-        ? 3.0
-        : position === 'UTG' || position === 'HJ'
-          ? 2.8
-          : 2.5;
+    baseBB = isOop ? 3.0 : position === 'UTG' || position === 'HJ' ? 2.8 : 2.5;
   }
 
   if (effectiveStackBB >= 140 || targetArchetype === 'calling_station') {
@@ -610,10 +570,7 @@ function countStreetRaises(state: TableState): number {
 function wasPreflopAggressor(state: TableState, playerId: string): boolean {
   let lastAggressor: string | null = null;
   for (const pt of state.currentPotTimeline) {
-    if (
-      pt.street === 'preflop' &&
-      (pt.actionType === 'raise' || pt.actionType === 'allin')
-    ) {
+    if (pt.street === 'preflop' && (pt.actionType === 'raise' || pt.actionType === 'allin')) {
       lastAggressor = pt.actorId;
     }
   }
@@ -641,10 +598,7 @@ function findPrimaryOpponentId(state: TableState, botId: string): string | null 
 function flopCheckedThrough(state: TableState): boolean {
   if (state.phase !== 'turn') return false;
   const flopEvents = state.currentPotTimeline.filter((pt) => pt.street === 'flop');
-  return (
-    flopEvents.length > 0 &&
-    flopEvents.every((pt) => pt.actionType === 'check')
-  );
+  return flopEvents.length > 0 && flopEvents.every((pt) => pt.actionType === 'check');
 }
 
 /**
@@ -707,8 +661,7 @@ function isTurnScareCard(board: Card[], texture: ReturnType<typeof analyzeBoardT
   const flopMax = Math.max(...board.slice(0, 3).map((c) => Number(c.rank)));
   const isOvercard = Number(turnCard.rank) > flopMax && Number(turnCard.rank) >= 12;
   const completesThreeFlush =
-    texture.maxSuitCount >= 3 &&
-    board.filter((c) => c.suit === turnCard.suit).length >= 3;
+    texture.maxSuitCount >= 3 && board.filter((c) => c.suit === turnCard.suit).length >= 3;
   return isOvercard || completesThreeFlush;
 }
 
@@ -734,9 +687,7 @@ export function chooseBotAction(
 
   const personality = getBotPersonality(bot.name || bot.id);
   const primaryOpponentId = findPrimaryOpponentId(state, botId);
-  const exploit: ExploitPlan = profiler
-    ? profiler.buildExploitPlan(primaryOpponentId)
-    : NEUTRAL_EXPLOIT_PLAN;
+  const exploit: ExploitPlan = profiler ? profiler.buildExploitPlan(primaryOpponentId) : NEUTRAL_EXPLOIT_PLAN;
   const r = rng();
   const streetRaises = countStreetRaises(state);
   const activeOpponents = Math.max(
@@ -745,6 +696,68 @@ export function chooseBotAction(
   );
   const inHandCount = state.players.filter((p) => p.inHand).length;
   const isHeadsUp = inHandCount <= 2 || activeOpponents === 1;
+  if (state.ruleSetId === 'shortdeck-v1') {
+    const [a, b] = bot.holeCards;
+    const late = bot.seatIndex === state.dealerSeatIndex;
+    const depth =
+      Math.min(
+        bot.chips + bot.currentBet,
+        Math.max(
+          ...state.players
+            .filter((p) => p.inHand && !p.folded && p !== bot)
+            .map((p) => p.currentBet + p.chips)
+        )
+      ) / state.bigBlind;
+    const limit = bot.totalContributed + available.callAmount;
+    const pot = state.pot - state.players.reduce((s, p) => s + Math.max(0, p.totalContributed - limit), 0);
+    const odds = available.callAmount / Math.max(1, pot + available.callAmount);
+    const raise = () => ({
+      type: 'raise' as const,
+      amount: Math.max(
+        available.minRaiseTo,
+        Math.min(
+          available.maxRaiseTo,
+          depth < 7
+            ? available.maxRaiseTo
+            : state.currentBet + Math.round((pot + available.callAmount) * (streetRaises ? 0.85 : 0.63))
+        )
+      ),
+    });
+    const defend = () => ({ type: available.canCheck ? ('check' as const) : ('call' as const) });
+    if (state.phase === 'preflop') {
+      const pressure =
+        Math.min(0.36, streetRaises * 0.07 + odds * 0.55 + (activeOpponents - 1) * 0.018) -
+        Math.min(0.12, ((state.smallBlind * inHandCount) / state.pot) * 0.15);
+      const score =
+        shortScore(a.rank, b.rank, a.suit === b.suit) +
+        personality.looseness +
+        exploit.confidence * exploit.preflopOpenDelta;
+      const mix = shortMix(score, pressure, late, available.canCheck);
+      if (available.canRaise && r < mix.raise * (1 + personality.aggression)) return raise();
+      return available.canCheck || r < 1 - mix.fold ? defend() : { type: 'fold' };
+    }
+    const { equity } = equityStats({
+      ruleSetId: state.ruleSetId,
+      holeCards: bot.holeCards,
+      board: state.communityCards,
+      opponentCount: activeOpponents,
+      rng,
+      iterations: 240,
+    });
+    const draw = draws([...bot.holeCards, ...state.communityCards]);
+    const blocker = bot.holeCards.some(
+      (c) => c.rank === 14 && state.communityCards.filter((d) => d.suit === c.suit).length >= 3
+    );
+    const bluff =
+      (personality.bluffRate *
+        (1 + exploit.confidence * (exploit.bluffFreqMult - 1)) *
+        (blocker ? 1.4 : 0.55) *
+        (1 + draw.hit)) /
+      activeOpponents;
+    if (available.canRaise && (equity > 0.67 - personality.aggression || (r < bluff && streetRaises < 2)))
+      return raise();
+    return available.canCheck || equity + personality.looseness * 0.5 >= odds ? defend() : { type: 'fold' };
+  }
   const position = resolveGtoPosition(state, bot.seatIndex);
 
   const effectiveStack = Math.min(
@@ -776,8 +789,10 @@ export function chooseBotAction(
 
   // --- PHASE 1: PREFLOP GTO MATRIX ENGINE ---
   if (state.phase === 'preflop' || state.communityCards.length === 0) {
-    const { callersCount, deadLimpersCount, preflopRaisesCount } =
-      countPreflopCallersAndLimpers(state, bot.id);
+    const { callersCount, deadLimpersCount, preflopRaisesCount } = countPreflopCallersAndLimpers(
+      state,
+      bot.id
+    );
     const facingRaises = state.currentBet <= state.bigBlind ? 0 : Math.max(1, preflopRaisesCount);
     const facingBetBB = state.currentBet / Math.max(1, state.bigBlind);
 
@@ -837,17 +852,14 @@ export function chooseBotAction(
 
         if (SQUEEZE_CORE_VALUE.has(key)) {
           const coreMin =
-            key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs' || key === 'AKo'
-              ? 0.98
-              : 0.9;
+            key === 'AA' || key === 'KK' || key === 'QQ' || key === 'AKs' || key === 'AKo' ? 0.98 : 0.9;
           raiseFreq = Math.max(raiseFreq, coreMin);
           callFreq = Math.min(callFreq, 1 - raiseFreq);
         } else if (SQUEEZE_MERGED.has(key)) {
           if (!wouldCommitShove && effectiveStackBB >= 35) {
             raiseFreq = Math.min(
               0.92,
-              raiseFreq +
-                (0.2 + 0.06 * Math.min(2, callersCount) + (isOopSqueeze ? 0.05 : 0)) * aggScale
+              raiseFreq + (0.2 + 0.06 * Math.min(2, callersCount) + (isOopSqueeze ? 0.05 : 0)) * aggScale
             );
             callFreq = Math.min(1 - raiseFreq, callFreq * 0.55);
           } else if (wouldCommitShove && effectiveStackBB > 20 && key !== 'TT' && key !== 'AQo') {
@@ -891,10 +903,7 @@ export function chooseBotAction(
     }
 
     if (callFreq > 0 || personality.looseness > 0.05) {
-      callFreq = Math.max(
-        0,
-        Math.min(1 - raiseFreq, callFreq + personality.looseness * (0.45 + dev))
-      );
+      callFreq = Math.max(0, Math.min(1 - raiseFreq, callFreq + personality.looseness * (0.45 + dev)));
     }
 
     if (preflopRaisesCount >= 4 && key !== 'AA' && key !== 'KK') {
@@ -903,11 +912,7 @@ export function chooseBotAction(
     }
 
     if (available.canRaise && r < raiseFreq) {
-      if (
-        effectiveStackBB <= 15 ||
-        facingRaises >= 3 ||
-        facingBetBB >= effectiveStackBB * 0.45
-      ) {
+      if (effectiveStackBB <= 15 || facingRaises >= 3 || facingBetBB >= effectiveStackBB * 0.45) {
         return { type: 'raise', amount: available.maxRaiseTo };
       }
       if (facingRaises === 0) {
@@ -923,9 +928,7 @@ export function chooseBotAction(
       if (facingRaises === 1 && plannedSqueeze) {
         return {
           type: 'raise',
-          amount: plannedSqueeze.isCommitShove
-            ? available.maxRaiseTo
-            : snapBet(plannedSqueeze.target),
+          amount: plannedSqueeze.isCommitShove ? available.maxRaiseTo : snapBet(plannedSqueeze.target),
         };
       }
       const isOop4Bet = position === 'SB' || position === 'BB';
@@ -988,10 +991,7 @@ export function chooseBotAction(
     rng: createSeededRng(mcSeed),
   });
 
-  const effectiveEquity = Math.max(
-    0.04,
-    Math.min(0.99, mcEquity * 0.65 + heuristicStrength * 0.35)
-  );
+  const effectiveEquity = Math.max(0.04, Math.min(0.99, mcEquity * 0.65 + heuristicStrength * 0.35));
 
   const posRatio = computePositionRatio(state, bot.seatIndex);
   const inPosition = posRatio >= 0.6;
@@ -1022,7 +1022,10 @@ export function chooseBotAction(
         effectiveEquity >= 0.58
           ? Math.min(0.96, 0.88 + advBoost + (exploit.targetArchetype === 'calling_station' ? 0.06 : 0))
           : drawBonus >= 0.06
-            ? Math.min(0.92, (0.76 + advBoost + personality.aggression * 0.4) * Math.min(1.25, exploit.bluffFreqMult))
+            ? Math.min(
+                0.92,
+                (0.76 + advBoost + personality.aggression * 0.4) * Math.min(1.25, exploit.bluffFreqMult)
+              )
             : Math.min(0.9, (0.56 + advBoost + personality.aggression) * exploit.bluffFreqMult);
       if (r < rangeBetFreq) {
         const cbetSize =
@@ -1057,12 +1060,7 @@ export function chooseBotAction(
     }
 
     // Turn Probe / Delayed C-Bet when flop checked through: attack capped opponent range
-    if (
-      state.phase === 'turn' &&
-      streetRaises === 0 &&
-      flopCheckedThrough(state) &&
-      activeOpponents <= 2
-    ) {
+    if (state.phase === 'turn' && streetRaises === 0 && flopCheckedThrough(state) && activeOpponents <= 2) {
       const probeThreshold = 0.56 + exploit.valueThresholdDelta;
       if (effectiveEquity >= probeThreshold) {
         return { type: 'raise', amount: pickPotSizedBet(Math.min(0.9, 0.58 * exploit.valueSizeMult)) };
@@ -1141,9 +1139,7 @@ export function chooseBotAction(
     if (drawBonus >= 0.1 && streetRaises === 0) {
       const semiBluffFreq = Math.min(
         0.92,
-        ((drawBonus >= 0.16 ? 0.72 : 0.48) +
-          (inPosition ? 0.08 : 0) +
-          personality.aggression * 0.5) *
+        ((drawBonus >= 0.16 ? 0.72 : 0.48) + (inPosition ? 0.08 : 0) + personality.aggression * 0.5) *
           Math.max(0.55, exploit.bluffFreqMult)
       );
       if (r < semiBluffFreq) {
@@ -1211,9 +1207,7 @@ export function chooseBotAction(
   const impliedOddsCredit = state.phase === 'river' ? 0 : Math.min(0.08, drawBonus * 0.38);
   const mdfShift = (0.6 - mdf) * 0.1;
   const blockerCallCredit =
-    state.phase === 'river' && (blockers.hasNutFlushBlocker || blockers.hasTopCardBlocker)
-      ? 0.035
-      : 0;
+    state.phase === 'river' && (blockers.hasNutFlushBlocker || blockers.hasTopCardBlocker) ? 0.035 : 0;
   const multiwayExtra = activeOpponents > 1 ? Math.min(0.07, (activeOpponents - 1) * 0.035) : 0;
 
   const requiredEquity = Math.max(
