@@ -165,6 +165,7 @@ export interface HandReplayRecord {
 export type DecisionVerdict = 'optimal' | 'acceptable' | 'inaccuracy' | 'mistake';
 
 export interface HandReviewDecisionEvidence {
+  canRaise?: boolean;
   opponentCount?: number;
   potBefore: number;
   toCall: number;

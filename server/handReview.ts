@@ -1,5 +1,5 @@
 import { equityStats } from './gtoRanges';
-import { draws, shortMix, shortScore } from '../src/shared/shortStrategy';
+import { draws, shortPreflopStrategy, shortScore } from '../src/shared/shortStrategy';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { SESSION_PATTERN_META, type SessionPatternTag } from '../src/shared/playerInsights';
 import { resolveSeatPositions } from '../src/shared/tableOverview';
@@ -559,18 +559,22 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
           rng: createDeterministicRng(7919 + pt.step),
         });
         const draw = board.length ? draws([...heroHoleCards, ...board]) : null;
-        const mix = board.length
+        const canRaise = before?.canRaise ?? heroStackNow > toCallBefore;
+        const preflop = board.length
           ? null
-          : shortMix(
+          : shortPreflopStrategy(
               shortScore(a.rank, b.rank, a.suit === b.suit),
-              streetRaises * 0.07 + potOdds * 0.55 - 0.08,
+              streetRaises, potOdds,
               heroPositionLabel === 'BTN',
-              !toCallBefore
+              !toCallBefore, canRaise
             );
-        const recommendedAction =
-          stats.equity < potOdds
+        const mix = preflop?.mix;
+        // Random-hand equity is descriptive. It does not model an opponent's
+        // opening range and must not independently override the preflop mix.
+        const recommendedAction = preflop ? preflop.recommended
+          : stats.equity < potOdds
             ? 'fold'
-            : (mix ? mix.raise > 0.55 : stats.equity > 0.68) && (before?.canRaise ?? heroStackNow > toCallBefore)
+            : stats.equity > 0.68 && canRaise
               ? 'raise'
               : toCallBefore
                 ? 'call'
@@ -578,7 +582,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
         const verdict =
           actualNorm === recommendedAction
             ? 'optimal'
-            : Math.abs(stats.equity - potOdds) < 0.04
+            : (mix ? mix[actualNorm === 'check' ? 'call' : actualNorm] >= 0.005 : Math.abs(stats.equity - potOdds) < 0.04)
               ? 'acceptable'
               : 'inaccuracy';
         const drawLabel =
@@ -620,6 +624,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
             recommendedLabel +
             '。未模拟未来下注。',
           evidence: {
+            canRaise,
             potBefore: contested,
             toCall: toCallBefore,
             potOddsPct: Number((potOdds * 100).toFixed(1)),

@@ -2,7 +2,7 @@
   "name": "velvet-holdem",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"
@@ -13,6 +13,7 @@
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
     "build": "npm run build:client && npm run build:server",
     "start": "node dist/server.mjs",
+    "package:portable": "npm run build && node scripts/portable.mjs",
     "preview": "vite preview",
     "test": "node --test --import tsx src/shared/dual.test.ts server/authStore.test.ts server/botAi.test.ts server/botChat.test.ts server/roomAuth.test.ts server/backend.test.ts server/handReview.test.ts server/opponentProfiler.test.ts server/personaAi.test.ts server/gtoSolver.test.ts src/shared/pokerEngine.test.ts src/shared/handEvaluator.test.ts src/shared/achievements.test.ts src/shared/avatarUtils.test.ts src/shared/chatUtils.test.ts src/shared/handHistorySync.test.ts src/shared/playerProfile.test.ts src/shared/playerInsights.test.ts src/shared/sessionReview.test.ts src/shared/gtoWorkbench.test.ts src/shared/potTrendUtils.test.ts src/shared/tableOverview.test.ts src/shared/tableHotkeys.test.ts src/utils/soundFx.test.ts src/utils/avatarImpactFx.test.ts",
     "clean": "rm -rf dist server.js",

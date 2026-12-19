@@ -42,15 +42,13 @@ for (const id of ['standard-v1', 'shortdeck-v1'] as const) {
   test(id + ' winner', () => {
     const score = (s: string) =>
       evaluateBestHand(
-        s
-          .split(' ')
-          .map(
-            (t) =>
-              ({
-                rank: '23456789TJQKA'.indexOf(t[0]) + 2,
-                suit: ({ s: 'spades', h: 'hearts', c: 'clubs', d: 'diamonds' } as any)[t[1]],
-              }) as Card,
-          ),
+        s.split(' ').map(
+          (t) =>
+            ({
+              rank: '23456789TJQKA'.indexOf(t[0]) + 2,
+              suit: ({ s: 'spades', h: 'hearts', c: 'clubs', d: 'diamonds' } as any)[t[1]],
+            }) as Card,
+        ),
         id,
       ).score;
     assert.equal(score('6s 7s 9s 9h Kd As Qs') > score('6s 7s 9s 9h Kd Kc Kh'), short);
@@ -133,7 +131,7 @@ test('exact outcomes, split equity and draw odds', () => {
 });
 
 import { chooseBotAction } from '../../server/botAi';
-import { buildCanonical169Matrix } from './gtoWorkbench';
+import { buildCanonical169Matrix, buildGtoSpotWorkbench } from './gtoWorkbench';
 import { generateHandReview } from '../../server/handReview';
 for (const ruleSetId of ['standard-v1', 'shortdeck-v1'] as const) {
   test(ruleSetId + ' matrix and bot tournaments', () => {
@@ -277,6 +275,73 @@ import { HoldemDatabase } from '../../server/db';
 import { evaluateGtoSpot } from '../../server/gtoCoach';
 import { chooseBotActionWithAiEnhancement } from '../../server/botAiAdvisor';
 import { validateSpotRequest } from '../../server/gtoSolver';
+
+test('AKs facing a raise: review, coach and matrix agree on 36/64/0', () => {
+  const t = table(6);
+  switchRules(t, '0', 'shortdeck-v1', 0);
+  startNewHand(t, () => 0.42);
+  const hero = t.players[2];
+  for (const rank of [14, 13] as const) {
+    const i = 14 - rank;
+    const cards = [t.deck, ...t.players.map((p) => p.holeCards)];
+    const source = cards.find((group) => group.some((c) => c.rank === rank && c.suit === 'hearts'))!;
+    const j = source.findIndex((c) => c.rank === rank && c.suit === 'hearts');
+    [hero.holeCards[i], source[j]] = [source[j], hero.holeCards[i]];
+  }
+  assert.ok(applyPlayerAction(t, '1', { type: 'raise', amount: 56 }).ok);
+  assert.ok(applyPlayerAction(t, '2', { type: 'raise', amount: 102 }).ok);
+  while (t.currentTurnPlayerId)
+    assert.ok(applyPlayerAction(t, t.currentTurnPlayerId, { type: 'fold' }).ok);
+  const report = generateHandReview({ record: t.handHistory[0], heroId: '2' })!;
+  const decision = report.streets[0].heroDecisions[0];
+  const wb = buildGtoSpotWorkbench({ report, decision });
+  assert.equal(report.canonicalHand, 'AKs');
+  assert.deepEqual(
+    wb.actionOptions.map((o) => o.gtoFreqPct),
+    [36, 64, 0],
+  );
+  assert.equal(decision.recommendedAction, 'call');
+  assert.equal(decision.verdict, 'acceptable');
+  assert.equal(wb.recommendedAction, 'call');
+  assert.deepEqual(
+    wb.actionOptions.filter((o) => o.isRecommended).map((o) => o.key),
+    ['call'],
+  );
+  assert.equal(wb.actionOptions.find((o) => o.isHeroAction)?.key, 'raise');
+  assert.deepEqual(wb.gtoMatrix.find((c) => c.isHeroHand)?.mix, {
+    raise: 36,
+    call: 64,
+    check: 0,
+    fold: 0,
+  });
+  const coach = evaluateGtoSpot({
+    ruleSetId: 'shortdeck-v1',
+    holeCards: hero.holeCards,
+    position: 'MP',
+    pot: 126,
+    toCall: 56,
+    opponents: 5,
+    facingRaises: 1,
+  });
+  assert.ok(coach.ok);
+  assert.equal(coach.recommendedAction, 'call');
+  assert.equal(Math.round(coach.preflopMix!.call * 100), 64);
+});
+test('short deck cannot recommend raising against a lone all-in opponent', () => {
+  const t = table(2);
+  switchRules(t, '0', 'shortdeck-v1', 0);
+  t.players[1].chips = 50;
+  startNewHand(t, () => 0.42);
+  assert.ok(applyPlayerAction(t, '1', { type: 'raise', amount: 40 }).ok);
+  assert.equal(getAvailableActions(t, '0')?.canRaise, false);
+  assert.ok(applyPlayerAction(t, '0', { type: 'fold' }).ok);
+  const report = generateHandReview({ record: t.handHistory[0], heroId: '0' })!;
+  const decision = report.streets[0].heroDecisions[0];
+  const wb = buildGtoSpotWorkbench({ report, decision });
+  assert.equal(decision.evidence.preflopMix!.raise, 0);
+  assert.notEqual(wb.recommendedAction, 'raise');
+  assert.ok(wb.gtoMatrix.every((c) => c.mix.raise === 0));
+});
 test('legacy, idempotent public replay and rollback', () => {
   const t = table(2);
   startNewHand(t, rng);

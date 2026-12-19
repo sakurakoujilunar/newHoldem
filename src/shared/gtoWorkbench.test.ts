@@ -265,6 +265,19 @@ test('inferRecommendedNodeLockPreset maps opponent room stats cleanly', () => {
   assert.equal(stationRead.presetId, 'calling_station');
 });
 
+test('a legacy recommendation rounded to zero falls back to the most frequent action', () => {
+  const report = makeMockReport();
+  const decision = report.streets[0].heroDecisions[0];
+  decision.street = 'preflop';
+  decision.evidence.toCall = 40;
+  decision.evidence.preflopMix = { raise: 36, call: 63.9, fold: 0.1 };
+  decision.recommendedAction = 'fold';
+  decision.recommendedLabel = '弃牌';
+  const wb = buildGtoSpotWorkbench({ report, decision });
+  assert.equal(wb.recommendedAction, 'call');
+  assert.deepEqual(wb.actionOptions.filter(o => o.isRecommended).map(o => o.gtoFreqPct), [64]);
+});
+
 test('buildGtoSpotWorkbench builds complete GTO + Exploit payload and respects backendOverride', () => {
   const report = makeMockReport();
   const decision = report.streets[0].heroDecisions[0];

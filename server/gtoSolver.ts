@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import type { Card, HandReviewReport, Rank, Suit } from '../src/shared/types';
 import {
   buildGtoSpotWorkbench,
+  reconcileRecommendation,
   classifyEvLossGrade,
   computeBayesianPosterior,
   NODE_LOCK_PRESETS,
@@ -670,7 +671,7 @@ export async function solveGtoSpotServer(
     evLossPctPot,
     evGrade,
     evGradeLabel,
-    actionOptions,
+    ...reconcileRecommendation(actionOptions, baseData.recommendedAction, baseData.recommendedLabel),
     gtoMatrix: finalMatrix,
   };
 

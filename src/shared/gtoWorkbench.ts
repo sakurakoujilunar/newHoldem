@@ -1,4 +1,4 @@
-import { shortScore, shortMix, draws } from './shortStrategy';
+import { shortScore, shortMix, shortPreflopStrategy, draws } from './shortStrategy';
 import { evaluateBestHand } from './handEvaluator';
 import {
   getGtoPreflopMixForKey,
@@ -46,6 +46,25 @@ export interface GtoActionOption {
   evBB: number;
   isRecommended: boolean;
   isHeroAction: boolean;
+}
+
+// Apply after rounding, splitting raise sizes and any server recalibration.
+// A strategy recommendation must be in the support of the displayed mix.
+export function reconcileRecommendation(
+  options: GtoActionOption[], preferred: GtoActionKey, label: string
+) {
+  const positive = options.filter(o => o.gtoFreqPct > 0);
+  const matching = positive.filter(o => o.key === preferred);
+  const candidates = matching.length ? matching : positive;
+  const selected = candidates.reduce<GtoActionOption | undefined>(
+    (best, o) => !best || o.gtoFreqPct > best.gtoFreqPct ? o : best, undefined
+  );
+  if (!selected) throw new Error('动作频率中没有可选动作');
+  return {
+    recommendedAction: selected.key,
+    recommendedLabel: selected.key === preferred ? label : selected.label,
+    actionOptions: options.map(o => ({ ...o, isRecommended: o === selected })),
+  };
 }
 
 export interface RangeMatrixMix {
@@ -826,6 +845,7 @@ function survivingCombosForCell(row: number, col: number, visibleBoard: Card[]):
 }
 
 export interface BuildMatrixParams {
+  canRaise?: boolean;
   ruleSetId?: import('./rules').RuleSetId;
   street: 'preflop' | 'flop' | 'turn' | 'river';
   heroPosition: string;
@@ -1111,12 +1131,11 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
             }
           effectiveStrength = count ? sum / count : 0;
         }
-        const m = shortMix(
-          effectiveStrength,
-          potOddsPct / 250 + preflopFacingRaises * 0.05,
-          heroPosition === 'BTN',
-          !facingBet
-        );
+        const m = street === 'preflop'
+          ? shortPreflopStrategy(effectiveStrength, preflopFacingRaises, potOddsPct / 100,
+              heroPosition === 'BTN', !facingBet, params.canRaise !== false).mix
+          : shortMix(effectiveStrength, potOddsPct / 250 + preflopFacingRaises * 0.05,
+              heroPosition === 'BTN', !facingBet);
         rawMix = {
           raise: m.raise * 100,
           fold: m.fold * 100,
@@ -1226,6 +1245,10 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
         }
       }
 
+      if (params.canRaise === false) {
+        rawMix[facingBet ? 'call' : 'check'] += rawMix.raise;
+        rawMix.raise = 0;
+      }
       const gtoMix = normalizeMixTo100(rawMix);
       const baseEvBB = round2(
         street === 'preflop'
@@ -1245,7 +1268,7 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
       let deltaCallPct: number | undefined;
       let evGainBB: number | undefined;
 
-      if (nodeLockShift) {
+      if (nodeLockShift && params.canRaise !== false) {
         const scale = clamp(nodeLockShift.confidenceWeight * nodeLockShift.deviationIntensity, 0, 1);
         const shifted: RangeMatrixMix = { ...gtoMix };
 
@@ -1471,6 +1494,10 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
   const effectiveStackBB =
     decision.evidence.effectiveStackBB ?? round1(Math.max(10, (decision.evidence.spr || 4) * potBB));
   const isHeadsUp = Boolean(decision.evidence.isHeadsUp);
+  const call = decision.evidence.toCall;
+  const potOddsPct = report.ruleSetId === 'shortdeck-v1' && street === 'preflop'
+    ? 100 * call / Math.max(1, decision.evidence.potBefore + call)
+    : decision.evidence.potOddsPct;
 
   const gtoMatrix = buildCanonical169Matrix({
     ruleSetId: report.ruleSetId,
@@ -1483,12 +1510,13 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     effectiveStackBB,
     isHeadsUp,
     potBB,
-    potOddsPct: decision.evidence.potOddsPct,
+    potOddsPct,
+    canRaise: decision.evidence.canRaise,
     rangeAdvantagePct: geometry.rangeAdvantagePct,
     visibleBoard,
   });
 
-  // Extract Hero cell mix (now 100% consistent with preflopMix on preflop!)
+  // The replay stores the original preflop frequencies, including any raise lock.
   const heroCell = report.canonicalHand
     ? (gtoMatrix.find((c) => c.hand === report.canonicalHand) ?? null)
     : null;
@@ -1519,6 +1547,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
             fold: facingBet ? (recommendedAction === 'fold' ? 72 : 14) : 0,
           });
 
+  if (heroCell && street === 'preflop') heroCell.mix = baseMix;
   // Terminal model for an optional passive-action comparison. Only call/fold
   // nodes with estimated equity contribute. Numeric legacy fields are not grades.
   const priced =
@@ -1732,7 +1761,8 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     effectiveStackBB,
     isHeadsUp,
     potBB,
-    potOddsPct: decision.evidence.potOddsPct,
+    potOddsPct,
+    canRaise: decision.evidence.canRaise,
     rangeAdvantagePct: geometry.rangeAdvantagePct,
     visibleBoard,
     nodeLockShift: {
@@ -1824,8 +1854,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     heroCanonicalHand: report.canonicalHand,
     heroActualAction: actualAction,
     heroActualLabel: decision.actualActionLabel,
-    recommendedAction,
-    recommendedLabel: decision.recommendedLabel,
+    ...reconcileRecommendation(actionOptions, recommendedAction, decision.recommendedLabel),
     evLossBB,
     evLossPctPot: evGradeInfo.pctOfPot,
     evGrade: ({ optimal: 'best', acceptable: 'good', inaccuracy: 'inaccuracy', mistake: 'mistake' } as const)[
@@ -1834,7 +1863,6 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     evGradeLabel: decision.verdictLabel,
     heroActionEvBB,
     bestActionEvBB,
-    actionOptions,
     geometry,
     blockers,
     gtoMatrix,

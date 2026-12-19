@@ -1,5 +1,5 @@
 import { equityStats } from './gtoRanges';
-import { shortMix, shortScore } from '../src/shared/shortStrategy';
+import { shortPreflopStrategy, shortScore } from '../src/shared/shortStrategy';
 import type { Card, Rank, Suit } from '../src/shared/types';
 import {
   analyzeBoardTexture,
@@ -10,6 +10,7 @@ import {
   estimatePostflopEquity,
   evaluateBlockers,
   getGtoPreflopMix,
+  normalizeToGtoPosition,
   toCanonicalHandKey,
   type BlockerProfile,
   type BoardTexture,
@@ -25,7 +26,7 @@ export interface GtoCoachRequest {
   ruleSetId?: import('../src/shared/rules').RuleSetId;
   holeCards: Card[];
   communityCards?: Card[];
-  position?: GtoPosition;
+  position?: GtoPosition | 'MP';
   pot?: number;
   toCall?: number;
   effectiveStack?: number;
@@ -104,7 +105,9 @@ export function evaluateGtoSpot(raw: GtoCoachRequest): GtoCoachReport | { ok: fa
 
   const holeCards = allCards.slice(0, 2);
   const communityCards = allCards.slice(2);
-  const position: GtoPosition = raw.position && VALID_POSITIONS.has(raw.position) ? raw.position : 'BTN';
+  const position: GtoPosition = raw.position === 'MP'
+    ? normalizeToGtoPosition(raw.position)
+    : raw.position && VALID_POSITIONS.has(raw.position) ? raw.position : 'BTN';
   const short = raw.ruleSetId === 'shortdeck-v1';
   if (raw.ruleSetId !== undefined && !short && raw.ruleSetId !== 'standard-v1')
     return { ok: false, error: '未知玩法' };
@@ -141,18 +144,19 @@ export function evaluateGtoSpot(raw: GtoCoachRequest): GtoCoachReport | { ok: fa
       opponentCount: opponents,
       iterations: 1600,
     });
-    const preflopMix = board.length
+    const preflop = board.length
       ? null
-      : shortMix(
+      : shortPreflopStrategy(
           shortScore(a.rank, b.rank, a.suit === b.suit),
-          0.07 * facingRaises + potOdds * 0.45,
+          facingRaises, toCall / (pot + toCall),
           position === 'BTN',
-          !toCall
+          !toCall, effectiveStack > toCall
         );
-    const recommendedAction =
-      stats.equity < potOdds
+    const preflopMix = preflop?.mix ?? null;
+    const recommendedAction = preflop ? preflop.recommended
+      : stats.equity < potOdds
         ? 'fold'
-        : (preflopMix ? preflopMix.raise > 0.55 : stats.equity > 0.66) && effectiveStack > toCall
+        : stats.equity > 0.68 && effectiveStack > toCall
           ? 'raise'
           : toCall
             ? 'call'

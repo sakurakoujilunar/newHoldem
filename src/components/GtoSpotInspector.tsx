@@ -234,6 +234,8 @@ export function GtoSpotInspector({
           evLossPctPot: serverSpotData.evLossPctPot,
           evGrade: serverSpotData.evGrade,
           evGradeLabel: serverSpotData.evGradeLabel,
+          recommendedAction: serverSpotData.recommendedAction,
+          recommendedLabel: serverSpotData.recommendedLabel,
           actionOptions: serverSpotData.actionOptions,
           gtoMatrix: serverSpotData.gtoMatrix,
         }
@@ -449,11 +451,6 @@ export function GtoSpotInspector({
                               aria-hidden="true"
                             />
                             <span className="font-medium text-[#F3F1EC] truncate">{opt.label}</span>
-                            {opt.isRecommended && (
-                              <span className="text-[10px] font-semibold text-[#8CC9AA]">
-                                均衡首选
-                              </span>
-                            )}
                             {opt.isHeroAction && (
                               <span className="text-[10px] font-semibold text-[#D4A853]">
                                 · 你选择
@@ -463,12 +460,8 @@ export function GtoSpotInspector({
 
                           <div className="flex items-center gap-3 font-mono-num text-[11px] shrink-0">
                             <span className="text-[#C6D0CB]">{opt.gtoFreqPct}%</span>
-                            <span
-                              className={`w-16 text-right font-semibold ${
-                                opt.evBB >= 0 ? 'text-[#8CC9AA]' : 'text-[#E07A7A]'
-                              }`}
-                            >
-                              {opt.isRecommended?'推荐':''}
+                            <span className="w-16 text-right font-semibold text-[#8CC9AA]">
+                              {opt.isRecommended ? '推荐' : ''}
                             </span>
                           </div>
                         </div>
@@ -477,7 +470,7 @@ export function GtoSpotInspector({
                           <div
                             className="h-full rounded-full transition-all"
                             style={{
-                              width: `${Math.max(2, opt.gtoFreqPct)}%`,
+                              width: `${opt.gtoFreqPct}%`,
                               backgroundColor: barColor,
                             }}
                           />
