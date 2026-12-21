@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ShortRanges } from '../../server/shortRanges';
+import { shortRiverAction } from './shortRiver';
 import { createDeck } from './pokerEngine';
 import { evaluateBestHand } from './handEvaluator';
 import { encodeCardInt, evaluateCardsFast } from '../../server/gtoRanges';
@@ -412,6 +414,114 @@ test('native coach and model timeout keep legal local action', async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('T7s river: three seats, one opponent left, call 340 into 880', () => {
+  const t = table(3);
+  switchRules(t, '0', 'shortdeck-v1', 0);
+  startNewHand(t, () => 0.42);
+  const deck = createDeck(() => 0.42, 'shortdeck-v1');
+  const take = (rank: number, suit: Card['suit']) => {
+    const i = deck.findIndex((c) => c.rank === rank && c.suit === suit);
+    assert.ok(i >= 0);
+    return deck.splice(i, 1)[0];
+  };
+  const board = [
+    take(7, 'diamonds'),
+    take(10, 'diamonds'),
+    take(6, 'clubs'),
+    take(13, 'clubs'),
+    take(12, 'hearts'),
+  ];
+  const hero = [take(10, 'clubs'), take(7, 'clubs')];
+  t.players[0].holeCards = hero;
+  t.players[1].holeCards = [take(11, 'clubs'), take(9, 'clubs')];
+  t.players[2].holeCards = deck.splice(0, 2);
+  t.deck = [deck[0], ...board.slice(0, 3), deck[1], board[3], deck[2], board[4]].reverse();
+  assert.ok(applyPlayerAction(t, '1', { type: 'raise', amount: 255 }).ok);
+  assert.ok(applyPlayerAction(t, '2', { type: 'fold' }).ok);
+  assert.ok(applyPlayerAction(t, '0', { type: 'call' }).ok);
+  while (t.phase !== 'river')
+    assert.ok(applyPlayerAction(t, t.currentTurnPlayerId!, { type: 'check' }).ok);
+  assert.equal(t.pot, 540);
+  assert.ok(applyPlayerAction(t, '1', { type: 'raise', amount: 340 }).ok);
+  assert.ok(applyPlayerAction(t, '0', { type: 'call' }).ok);
+  const report = generateHandReview({ record: t.handHistory[0], heroId: '0' })!;
+  const decision = report.streets.find((s) => s.street === 'river')!.heroDecisions[0];
+  assert.equal(decision.evidence.potBefore, 880);
+  assert.equal(decision.evidence.estimatedEquityPct, 72.4);
+  assert.ok(decision.evidence.rangeEquityPct! < 72.4);
+  assert.ok(decision.evidence.rangeEquityPct! > decision.evidence.potOddsPct);
+  assert.equal(decision.evidence.rangeLines?.length, 1);
+  assert.match(decision.evidence.rangeLines![0], /翻前下注.*翻牌过牌.*转牌过牌.*河牌下注63%池/);
+  const earlier = report.streets.find((s) => s.street === 'turn')!.heroDecisions[0];
+  assert.ok(!earlier.evidence.rangeLines![0].includes('河牌'));
+  const hidden = structuredClone(t.handHistory[0]);
+  for (const p of hidden.players) if (p.id !== '0') p.holeCards = null;
+  const replay = generateHandReview({ record: hidden, heroId: '0' })!;
+  assert.deepEqual(
+    replay.streets.find((s) => s.street === 'river')!.heroDecisions[0].evidence,
+    decision.evidence,
+  );
+  assert.equal(decision.recommendedAction, 'call');
+  assert.equal(decision.verdict, 'optimal');
+  const wb = buildGtoSpotWorkbench({ report, decision });
+  const cell = wb.gtoMatrix.find((c) => c.hand === 'T7s')!;
+  assert.equal(cell.combos, 3);
+  assert.equal(cell.mix.call, 100);
+  assert.equal(wb.recommendedAction, 'call');
+  assert.equal(
+    wb.gtoMatrix.reduce((n, c) => n + c.combos, 0),
+    465,
+  );
+  const coach = evaluateGtoSpot({
+    ruleSetId: 'shortdeck-v1',
+    holeCards: hero,
+    communityCards: board,
+    opponents: 1,
+    toCall: 340,
+    pot: 880,
+  });
+  assert.ok(coach.ok);
+  assert.equal(coach.recommendedAction, 'call');
+});
+
+test('short ranges: sizing, seat isolation and earlier aggression change a river decision', () => {
+  const board: Card[] = [
+    { rank: 7, suit: 'diamonds' },
+    { rank: 10, suit: 'diamonds' },
+    { rank: 6, suit: 'clubs' },
+    { rank: 13, suit: 'clubs' },
+    { rank: 12, suit: 'hearts' },
+  ];
+  const ranges = new ShortRanges();
+  const evaluate = (id: string) =>
+    equityStats({
+      ruleSetId: 'shortdeck-v1',
+      holeCards: [
+        { rank: 7, suit: 'clubs' },
+        { rank: 10, suit: 'clubs' },
+      ],
+      board,
+      opponentCount: 1,
+      seatWeights: ranges.snapshot([id]).weights,
+    });
+  ranges.observe('small', '甲', board, 'raise', 0.25, 0);
+  ranges.observe('big', '乙', board, 'raise', 2, 0);
+  assert.ok(evaluate('big').equity < evaluate('small').equity);
+  assert.equal(evaluate('other').equity, evaluate('other').uniformEquity);
+  for (const n of [3, 4]) {
+    ranges.observe('barrel', '丙', board.slice(0, n), 'raise', 1, 0);
+    ranges.observe('delayed', '丁', board.slice(0, n), 'check', 0, 0);
+  }
+  for (const id of ['barrel', 'delayed']) ranges.observe(id, id, board, 'raise', 0.63, 0);
+  const weighted = evaluate('barrel');
+  assert.equal(weighted.samples, 406);
+  const price = 63 / (100 + 63 + 63);
+  assert.equal(shortRiverAction(weighted, price, true), 'fold');
+  assert.equal(shortRiverAction(evaluate('delayed'), price, true), 'call');
+  assert.ok(weighted.equity < evaluate('delayed').equity);
+  assert.ok(weighted.uniformEquity > 0.5);
 });
 
 test('short low ace, tie on board, odd chip, maximum capacity and no look-ahead', () => {

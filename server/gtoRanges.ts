@@ -433,6 +433,7 @@ export function equityStats(params: {
   board: Card[];
   opponentCount: number;
   villainTightness?: number; // 0 = random hand, 0.35 = reasonable defending range, 0.65 = strong value/betting range
+  seatWeights?: (Float64Array | undefined)[];
   iterations?: number;
   rng?: () => number;
 }) {
@@ -480,6 +481,8 @@ export function equityStats(params: {
 
   let equitySum = 0;
   let totalWeight = 0;
+  let squaredWeight = 0;
+  let uniformEquity = 0;
 
   let wins = 0,
     ties = 0,
@@ -503,6 +506,7 @@ export function equityStats(params: {
     for (let o = 0; o < opponents; o++) {
       const c1 = remainingDeck[runoutNeeded + o * 2];
       const c2 = remainingDeck[runoutNeeded + o * 2 + 1];
+      oppQualityWeight *= params.seatWeights?.[o]?.[c1 * 52 + c2] ?? 1;
       oppHand[0] = c1;
       oppHand[1] = c2;
       const oScore = evaluateCardsFast(oppHand, 7, rule);
@@ -527,6 +531,8 @@ export function equityStats(params: {
     }
 
     totalWeight += oppQualityWeight;
+    squaredWeight += oppQualityWeight * oppQualityWeight;
+    uniformEquity += heroScore > bestOppScore ? 1 : heroScore === bestOppScore ? 1 / (1 + equal) : 0;
     if (heroScore > bestOppScore) {
       wins += oppQualityWeight;
       equitySum += oppQualityWeight;
@@ -564,5 +570,7 @@ export function equityStats(params: {
     win: wins / totalWeight,
     tie: ties / totalWeight,
     equity: equitySum / totalWeight,
+    uniformEquity: uniformEquity / samples,
+    effectiveSamples: totalWeight ** 2 / squaredWeight,
   };
 }

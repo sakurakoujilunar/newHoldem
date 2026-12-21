@@ -65,6 +65,13 @@ async function main() {
   for (let n = 1; n <= 3; n++) {
     if (n > 1) await a.getByText(n === 2 ? '切换短牌' : '切换长牌', { exact: true }).click();
     await until(() => states.every((s) => s.rulesRevision === n - 1));
+    for (const page of pages) {
+      await page.getByRole('button', { name: '查看牌型大小' }).click();
+      const dialog = page.getByRole('dialog', { name: n === 2 ? '短牌 · 牌型大小' : '经典长牌 · 牌型大小' });
+      const names = await dialog.locator('div.text-sm.font-semibold').allTextContents();
+      assert.deepEqual(names.slice(3, 5), n === 2 ? ['同花', '葫芦'] : ['葫芦', '同花']);
+      await dialog.getByLabel('关闭牌型说明').click();
+    }
     await a.getByTestId('start-hand-btn').click();
     await until(() => states.every((s) => s.handNumber === n));
     const t = states[0];
@@ -113,6 +120,9 @@ async function main() {
     .getByText(/短牌 · 前注/)
     .last()
     .click();
+  await a.getByText(/对手范围依据/).first().click();
+  await a.getByText(/按当时牌面、动作与下注尺度/).first().waitFor();
+  await a.getByText(/随机对手 → 行动范围/).first().waitFor();
   await a
     .getByText(/短牌参考矩阵/)
     .first()
@@ -120,11 +130,58 @@ async function main() {
   await until(async () => (await a.locator('[data-testid^=matrix-cell-]').count()) === 81);
   assert.ok(await a.locator('canvas').count());
   assert.equal(await b.getByLabel('移动端 2D 牌桌').count(), 1);
+  const priorities = a.getByRole('region', { name: '优先复习' });
+  await priorities.getByText('优先复习 · 短牌').waitFor();
+  const firstIssue = priorities.getByRole('button', { name: /查看该步/ }).first();
+  if (await firstIssue.count()) {
+    const [, hand, step] = (await firstIssue.innerText()).match(/第 (\d+) 局[^#]+#(\d+)/);
+    await firstIssue.click();
+    await a.locator('#review-focus-' + hand + '-' + step + ':focus').waitFor();
+    console.log('verified review jump', hand, step);
+  } else {
+    await priorities.getByText(/暂未发现|暂无可评估/).waitFor();
+  }
+  await verifyStartingChips();
   console.log(
     'verified 81 cells',
     await a.locator('canvas').count(),
     await b.getByLabel('移动端 2D 牌桌').count(),
   );
+}
+async function verifyStartingChips() {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(9000);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.getByText('创建牌桌', { exact: true }).first().click();
+  await page.getByText('短牌 · 36 张', { exact: true }).click();
+  assert.equal(await page.getByLabel('全员前注').inputValue(), '5');
+  assert.equal(await page.getByLabel('按钮盲', { exact: true }).inputValue(), '5');
+  const chips = page.getByLabel('自定义初始筹码');
+  assert.equal(await chips.inputValue(), '1000');
+  assert.equal(await chips.getAttribute('min'), '50');
+  for (const value of [49, 50, 1000, 1001, 1000.5, 200000, 200001]) {
+    await chips.fill(String(value));
+    assert.equal(await chips.evaluate(el => el.checkValidity()),
+      Number.isInteger(value) && value >= 50 && value <= 200000, String(value));
+  }
+  await page.getByRole('button', { name: /^1,?000$/ }).click();
+  assert.equal(await chips.inputValue(), '1000');
+  for (const label of ['确认创建牌桌', '短牌 · 前注 5 / 按钮盲 5']) {
+    const response = page.waitForResponse(r => r.url().endsWith('/api/rooms') && r.request().method() === 'POST');
+    await page.getByText(label, { exact: true }).first().click();
+    const result = await response;
+    verifyShortDefaults(result.request().postDataJSON());
+    verifyShortDefaults((await result.json()).room);
+    await page.getByPlaceholder('输入牌手昵称').waitFor();
+    console.log('verified short deck defaults', label);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+  }
+  await page.close();
+}
+function verifyShortDefaults(room) {
+  const expected = { ruleSetId: 'shortdeck-v1', smallBlind: 5, bigBlind: 5, startingChips: 1000,
+    turnTimeoutSec: 0, allowRebuy: true, botAutoReveal: true };
+  for (const [key, value] of Object.entries(expected)) assert.equal(room[key], value, key);
 }
 main()
   .catch(async (e) => {
@@ -145,6 +202,7 @@ async function concurrent() {
       body: JSON.stringify(payload),
     });
   const ruleSetId = 'shortdeck-v1';
+  verifyShortDefaults((await (await create({ ruleSetId })).json()).room);
   assert.equal((await create({ ruleSetId, smallBlind: -1 })).status, 400);
   const { room } = await (await create({ ruleSetId, smallBlind: 7, bigBlind: 11 })).json();
   assert.equal(room.ruleSetId, ruleSetId);

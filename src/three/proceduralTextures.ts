@@ -432,10 +432,19 @@ function createChipPair(denom: ChipDenom, maxAniso: number) {
 
   // Crisp bold denomination numeral
   ctx.fillStyle = palette.text;
-  ctx.font = `800 ${denom >= 1000 ? 96 : denom >= 100 ? 122 : 148}px "JetBrains Mono", monospace`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(denom), cx, cy + 2);
+  // Broad strokes survive mipmapping when the chip is only 30–50 pixels wide.
+  const drawValue = (target: CanvasRenderingContext2D, ink: string) => {
+    const size = denom >= 1000 ? 102 : denom >= 100 ? 130 : 158;
+    target.font = `900 ${size}px "Arial Black", Arial, sans-serif`;
+    target.textAlign = 'center';
+    target.textBaseline = 'middle';
+    target.fillStyle = target.strokeStyle = ink;
+    target.lineJoin = 'round';
+    target.lineWidth = size * 0.055;
+    target.strokeText(String(denom), cx, cy + 2, 222);
+    target.fillText(String(denom), cx, cy + 2, 222);
+  };
+  drawValue(ctx, palette.text);
 
   // 2. Top Bump Map (512x512 NoColorSpace) — clay grain, molded collar ticks, sunken inlay ring
   const tbCanvas = document.createElement('canvas');
@@ -484,11 +493,7 @@ function createChipPair(denom: ChipDenom, maxAniso: number) {
   tbCtx.stroke();
 
   // Subtle embossed denomination relief
-  tbCtx.fillStyle = '#929292';
-  tbCtx.font = `800 ${denom >= 1000 ? 96 : denom >= 100 ? 122 : 148}px "JetBrains Mono", monospace`;
-  tbCtx.textAlign = 'center';
-  tbCtx.textBaseline = 'middle';
-  tbCtx.fillText(String(denom), cx, cy + 2);
+  drawValue(tbCtx, '#929292');
 
   // 3. Side Rim Albedo & Knurled Bump (512x64)
   const sCanvas = document.createElement('canvas');
@@ -1790,7 +1795,7 @@ function createCardFace(card: Card, maxAniso: number): THREE.CanvasTexture {
   ctx.scale(1.5, 1.5);
 
   const isRed = card.suit === 'hearts' || card.suit === 'diamonds';
-  const ink = isRed ? '#C80815' : '#000000';
+  const ink = isRed ? '#A70417' : '#000000';
   const rankStr = RANK_LABELS[card.rank];
 
   // Crisp, high-contrast ivory-linen cardstock so cards pop vividly against dark emerald felt
@@ -1833,13 +1838,13 @@ function createCardFace(card: Card, maxAniso: number): THREE.CanvasTexture {
   // Top-left jumbo club index (ultra-crisp bold rank + bold vector suit)
   ctx.fillStyle = ink;
   ctx.strokeStyle = ink;
-  ctx.lineWidth = 2.6;
+  ctx.lineWidth = 5;
   ctx.lineJoin = 'round';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.font = card.rank === 10
-    ? '900 112px "Plus Jakarta Sans", sans-serif'
-    : '900 128px "Plus Jakarta Sans", sans-serif';
+    ? '900 112px Arial, sans-serif'
+    : '900 128px Arial, sans-serif';
   ctx.strokeText(rankStr, 80, 24);
   ctx.fillText(rankStr, 80, 24);
   drawSuitPath(ctx, card.suit, 80, 190, 41);

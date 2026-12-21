@@ -67,6 +67,60 @@ const EV_GRADE_TEXT_CLASS: Record<GtoEvGrade, string> = {
 };
 
 type StreetFilter = 'all' | 'preflop' | 'flop' | 'turn' | 'river';
+type ReviewIssue = SessionReviewSummary['priorities']['items'][number];
+
+function ReviewPriorities({ summary, short, jump }: {
+  summary: SessionReviewSummary;
+  short: boolean;
+  jump: (issue: ReviewIssue) => void;
+}) {
+  const { items, repeated, largest, most } = summary.priorities;
+  const unit = short ? '按钮盲' : 'BB';
+  const row = (item: ReviewIssue, title: string) => (
+    <button type="button" key={item.hand + '-' + item.step} onClick={() => jump(item)}
+      className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded px-2 py-2 text-left hover:bg-white/[0.05] focus-visible:outline-[#D4A853]">
+      <span className="font-semibold text-[#E8CF96]">{title}</span>
+      <span className="text-[#C6D0CB]">{item.location} · {item.cards}</span>
+      <span className="text-[#F3F1EC]">{item.action} → <strong className="text-[#8CC9AA]">{item.suggestion}</strong></span>
+      {item.lossBB != null && <span className="text-[#EAA49B]">估算损失 {item.lossBB < 0.01 ? '<0.01' : item.lossBB.toFixed(2)} {unit}</span>}
+      <span className="ml-auto text-[#D4A853]">查看该步 →</span>
+    </button>
+  );
+  const top = items[0];
+  const rest = items.filter(i => i !== top && i !== largest);
+  return (
+    <section aria-label="优先复习" className="space-y-2 rounded-md border border-[#D4A853]/25 bg-[#D4A853]/[0.035] p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2">
+        <h3 className="font-semibold text-[#F3F1EC]">优先复习 · {short ? '短牌' : '长牌'}</h3>
+        <span className="text-[#A1ABA6]">{summary.totalDecisions} 次决策 · {summary.mistakeDecisions} 次失误 · {summary.inaccuracyDecisions} 次偏差</span>
+      </div>
+      {top ? <>
+        {row(top, (largest === top ? '可估算损失最大' : '先看这里') + ' · ' + top.grade)}
+        {largest && largest !== top && row(largest, '可估算损失最大')}
+        {most && most[1] > 1 && (
+          <button type="button" className="px-2 text-[#E8CF96] hover:underline"
+            onClick={() => jump(items.find(i => i.hand === most[0])!)}>
+            偏差最多 · 第 {most[0]} 局共 {most[1]} 处 →
+          </button>
+        )}
+        {repeated.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 px-2">
+            <span className="text-[#C6D0CB]">最常见偏差</span>
+            {repeated.filter(([,count]) => count === repeated[0][1]).map(([pattern,count]) => (
+              <button key={pattern} type="button" onClick={() => jump(items.find(i => i.pattern === pattern)!)}
+                className="rounded bg-[#E07A7A]/10 px-2 py-1 text-[#F0A8A0] hover:underline">{pattern} · {count} 次</button>
+            ))}
+          </div>
+        )}
+        {rest.length > 0 && <details className="px-2">
+          <summary className="cursor-pointer text-[#C6D0CB]">其余 {rest.length} 处偏差</summary>
+          {rest.map(item => row(item, item.grade))}
+        </details>}
+        <p className="px-2 text-[11px] leading-relaxed text-[#9AA5A0]">先按评级，再按可估损失和当时底池排序。仅估算单挑河牌跟注与弃牌的收益差。</p>
+      </> : <p className="px-2 text-[#8CC9AA]">{summary.totalDecisions ? '本场暂未发现失误或明显偏差。' : '暂无可评估的决策。'}</p>}
+    </section>
+  );
+}
 type HandListMode = 'key' | 'all';
 type DetailViewTab = 'streets' | 'gto' | 'nodelock';
 
@@ -259,7 +313,7 @@ export function HandReviewModal({
                   <button
                     key={id}
                     className={report?.ruleSetId === id ? 'text-[#D4A853] text-xs' : 'text-white/60 text-xs'}
-                    onClick={() => setSelectedHandNumber(hand.handNumber)}
+                    onClick={() => handleSelectHand(hand.handNumber)}
                   >
                     {stakes(report?.ruleSetId === id ? report : hand)}
                   </button>
@@ -371,6 +425,19 @@ export function HandReviewModal({
                   </div>
                 </div>
               </section>
+
+              {summary.priorities && <ReviewPriorities summary={summary} short={report?.ruleSetId === 'shortdeck-v1'}
+                jump={item => {
+                  setSelectedHandNumber(item.hand);
+                  setSelectedDecisionStep(item.step);
+                  setStreetFilter(item.street);
+                  setDetailTab('streets');
+                  window.requestAnimationFrame(() => {
+                    const target = document.getElementById('review-focus-' + item.hand + '-' + item.step);
+                    target?.focus({ preventScroll: true });
+                    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  });
+                }} />}
 
               {/* Section 2: Unboxed Interactive Session P&L Curve */}
               <SessionPnlChart
@@ -809,8 +876,10 @@ export function HandReviewModal({
                                   return (
                                     <div
                                       key={`dec-${st.street}-${dec.step}`}
+                                      id={'review-focus-' + report.handNumber + '-' + dec.step}
+                                      tabIndex={-1}
                                       data-testid={`review-decision-${st.street}-${dec.step}`}
-                                      className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
+                                      className={`py-2.5 first:pt-0 last:pb-0 space-y-1.5 outline-none ${selectedDecisionStep === dec.step ? 'rounded bg-[#D4A853]/[0.06] ring-1 ring-[#D4A853]/50 ring-offset-4 ring-offset-[#101313]' : ''}`}
                                     >
                                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                         <div className="flex flex-wrap items-center gap-2">
@@ -832,7 +901,9 @@ export function HandReviewModal({
                                           <span aria-hidden="true" className="text-white/25">
                                             →
                                           </span>
-                                          <span className="text-[#9AA5A0]">参考：{dec.recommendedLabel}</span>
+                                          <span className="text-[#9AA5A0]">
+                                            {report.ruleSetId === 'shortdeck-v1' && dec.street !== 'preflop' ? '权益参考' : '参考'} · {dec.recommendedLabel}
+                                          </span>
                                           <span aria-hidden="true" className="text-white/20">
                                             ·
                                           </span>
@@ -892,9 +963,10 @@ export function HandReviewModal({
                                         )}
                                         {dec.evidence.estimatedEquityPct !== null && (
                                           <span>
-                                            底池权益{' '}
+                                            {dec.evidence.rangeEquityPct == null ? '底池权益' : '随机对手 → 行动范围'}{' '}
                                             <strong className="font-medium text-[#E8CF96]">
                                               {dec.evidence.estimatedEquityPct}%
+                                              {dec.evidence.rangeEquityPct != null && <> → {dec.evidence.rangeEquityPct}%</>}
                                             </strong>
                                           </span>
                                         )}
@@ -921,6 +993,16 @@ export function HandReviewModal({
                                         </span>
                                       </div>
 
+                                      {dec.evidence.rangeLines?.length ? (
+                                        <details className="text-xs leading-relaxed text-[#A1ABA6]">
+                                          <summary className="cursor-pointer text-[#8CC9AA]">
+                                            对手范围依据 · {dec.evidence.rangeLines.length} 人已行动
+                                            {dec.evidence.effectiveSamples != null && <> · 有效样本约 {dec.evidence.effectiveSamples}</>}
+                                          </summary>
+                                          {dec.evidence.rangeLines.map((line, i) => <p key={i}>{line}</p>)}
+                                          <p>按当时牌面、动作与下注尺度估算组合权重。未行动者按随机范围，已弃牌者不再参与。</p>
+                                        </details>
+                                      ) : null}
                                       <p className="text-xs leading-relaxed text-[#C6D0CB]">{dec.analysis}</p>
                                       <p className="text-xs leading-relaxed text-[#E8CF96]">
                                         思路建议：{dec.suggestion}

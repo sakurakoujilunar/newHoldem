@@ -1,4 +1,4 @@
-import { stakes } from '../shared/rules';
+import { shortRoomDefaults, stakes } from '../shared/rules';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -52,6 +52,15 @@ interface TitleScreenProps {
   fadingOut?: boolean;
 }
 
+const standardRoomDefaults = {
+  ruleSetId: 'standard-v1',
+  smallBlind: 10,
+  bigBlind: 20,
+  startingChips: 2000,
+  turnTimeoutSec: 30,
+  allowRebuy: true,
+  botAutoReveal: false,
+} as const;
 const BLIND_PRESETS = [
   { label: '5 / 10', sb: 5, bb: 10 },
   { label: '10 / 20', sb: 10, bb: 20 },
@@ -111,12 +120,25 @@ export function TitleScreen({
   const [createOpen, setCreateOpen] = useState(false);
   const [newTableName, setNewTableName] = useState('');
   const [short, setShort] = useState(false);
-  const [customSb, setCustomSb] = useState(10);
-  const [customBb, setCustomBb] = useState(20);
-  const [startingChips, setStartingChips] = useState<number>(2000);
-  const [turnTimeoutSec, setTurnTimeoutSec] = useState<number>(30);
-  const [allowRebuy, setAllowRebuy] = useState<boolean>(true);
-  const [botAutoReveal, setBotAutoReveal] = useState<boolean>(false);
+  const [customSb, setCustomSb] = useState<number>(standardRoomDefaults.smallBlind);
+  const [customBb, setCustomBb] = useState<number>(standardRoomDefaults.bigBlind);
+  const minStartingChips = Math.max(short ? 1 : customSb + 1, customBb) * 10;
+  const [startingChips, setStartingChips] = useState<number>(standardRoomDefaults.startingChips);
+  const [turnTimeoutSec, setTurnTimeoutSec] = useState<number>(standardRoomDefaults.turnTimeoutSec);
+  const [allowRebuy, setAllowRebuy] = useState<boolean>(standardRoomDefaults.allowRebuy);
+  const [botAutoReveal, setBotAutoReveal] = useState<boolean>(standardRoomDefaults.botAutoReveal);
+
+  function selectMode(nextShort: boolean) {
+    if (short === nextShort) return;
+    const defaults = nextShort ? shortRoomDefaults : standardRoomDefaults;
+    setShort(nextShort);
+    setCustomSb(defaults.smallBlind);
+    setCustomBb(defaults.bigBlind);
+    setStartingChips(defaults.startingChips);
+    setTurnTimeoutSec(defaults.turnTimeoutSec);
+    setAllowRebuy(defaults.allowRebuy);
+    setBotAutoReveal(defaults.botAutoReveal);
+  }
   const [creating, setCreating] = useState(false);
 
   const avatar = sanitizeAvatar(initialAvatar);
@@ -363,10 +385,10 @@ export function TitleScreen({
             {([false,true]).map(s=><button key={String(s)} disabled={creating} className="rounded border border-white/15 px-3 py-2 text-[#E8CF96] hover:border-[#D4A853]" onClick={async()=>{
               setCreating(true)
               try{
-                const room=await onCreateRoom({tableName:'',ruleSetId:s?'shortdeck-v1':'standard-v1',smallBlind:10,bigBlind:s?10:20,startingChips:2000,turnTimeoutSec:30})
+                const room = await onCreateRoom({ tableName: '', ...(s ? shortRoomDefaults : standardRoomDefaults) });
                 if(room)openSeatModalForRoom(room.roomId,room.tableName)
               }finally{setCreating(false)}
-            }}>{s?'短牌 · 前注 10 / 按钮盲 10':'长牌 · 10/20'}</button>)}
+            }}>{stakes(s ? shortRoomDefaults : standardRoomDefaults)}</button>)}
           </div>
           {/* Directory Toolbar */}
           <div className="mt-8 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
@@ -461,7 +483,7 @@ export function TitleScreen({
 
               <div>
                 <span className="block text-[11px] font-medium text-[#A1ABA6] mb-1.5">
-                  <span className="flex gap-2 mb-3">{[false,true].map(s=><button key={String(s)} type="button" aria-pressed={s===short} className={'flex-1 rounded border py-2 text-sm '+(s===short?'border-[#D4A853] text-[#D4A853]':'border-white/15')} onClick={()=>{setShort(s);setCustomSb(10);setCustomBb(s?10:20)}}>{s?'短牌 · 36 张':'经典长牌 · 52 张'}</button>)}</span>
+                  <span className="flex gap-2 mb-3">{[false,true].map(s=><button key={String(s)} type="button" aria-pressed={s===short} className={'flex-1 rounded border py-2 text-sm '+(s===short?'border-[#D4A853] text-[#D4A853]':'border-white/15')} onClick={() => selectMode(s)}>{s?'短牌 · 36 张':'经典长牌 · 52 张'}</button>)}</span>
                   {short?'全员前注 / 按钮盲 · 同花胜葫芦 · A6789 最小顺 · 最多14人':'盲注级别'}
                 </span>
                 <div className="grid grid-cols-4 gap-1.5">
@@ -524,7 +546,7 @@ export function TitleScreen({
                     初始筹码
                   </label>
                   <span className="font-mono-num text-[11px] text-[#7D8782]">
-                    最低 {(Math.max(2, customBb) * 10).toLocaleString()}
+                    最低 {minStartingChips.toLocaleString()}
                   </span>
                 </div>
                 <div className="grid grid-cols-5 gap-1.5">
@@ -545,9 +567,9 @@ export function TitleScreen({
                   <input
                     id="create-starting-chips"
                     type="number"
-                    min={Math.max(2, customBb) * 10}
+                    min={minStartingChips}
                     max={200000}
-                    step={100}
+                    step={1}
                     aria-label="自定义初始筹码"
                     value={startingChips}
                     onChange={(e) => setStartingChips(Number(e.target.value))}

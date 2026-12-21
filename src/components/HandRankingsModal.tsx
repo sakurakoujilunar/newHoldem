@@ -105,7 +105,7 @@ export function HandRankingsModal({
       >
         <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-3">
           <h2 id="rankings-title" className="font-display text-lg font-medium tracking-wide text-[#F4EFE4]">
-            {tab === 'rankings' ? '德州扑克牌型大小' : '宫廷人像与大小鬼牌面图鉴'}
+            {tab === 'rankings' ? (short ? '短牌 · 牌型大小' : '经典长牌 · 牌型大小') : '宫廷人像与大小鬼牌面图鉴'}
           </h2>
 
           <button

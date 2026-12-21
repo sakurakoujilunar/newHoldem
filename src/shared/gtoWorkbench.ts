@@ -1,5 +1,6 @@
 import { shortScore, shortMix, shortPreflopStrategy, draws } from './shortStrategy';
 import { evaluateBestHand } from './handEvaluator';
+import { shortRiverCells } from './shortRiver';
 import {
   getGtoPreflopMixForKey,
   getPostflopReachPctForKey,
@@ -51,7 +52,7 @@ export interface GtoActionOption {
 // Apply after rounding, splitting raise sizes and any server recalibration.
 // A strategy recommendation must be in the support of the displayed mix.
 export function reconcileRecommendation(
-  options: GtoActionOption[], preferred: GtoActionKey, label: string
+  options: GtoActionOption[], preferred: GtoActionKey | undefined, label: string
 ) {
   const positive = options.filter(o => o.gtoFreqPct > 0);
   const matching = positive.filter(o => o.key === preferred);
@@ -845,6 +846,8 @@ function survivingCombosForCell(row: number, col: number, visibleBoard: Card[]):
 }
 
 export interface BuildMatrixParams {
+  riverWeights?: number[];
+  opponentCount?: number;
   canRaise?: boolean;
   ruleSetId?: import('./rules').RuleSetId;
   street: 'preflop' | 'flop' | 'turn' | 'river';
@@ -1095,6 +1098,10 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
 
   const short = params.ruleSetId === 'shortdeck-v1';
   const size = short ? 9 : 13;
+  const riverCells = short && street === 'river' && visibleBoard.length === 5 && facingBet &&
+    (params.opponentCount === 1 || (params.opponentCount == null && isHeadsUp))
+    ? shortRiverCells(visibleBoard, potOddsPct / 100, params.canRaise !== false, params.riverWeights)
+    : null;
   for (let row = 0; row < size; row += 1) {
     for (let col = 0; col < size; col += 1) {
       const { hand, kind } = getCanonicalHandLabel(row, col);
@@ -1104,7 +1111,12 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
       let inRangePct: number;
       let rawMix: RangeMatrixMix;
 
-      if (short) {
+      if (riverCells) {
+        const cell = riverCells[row * size + col];
+        inRangePct = cell.combos ? 100 : 0;
+        rawMix = cell.counts;
+        effectiveStrength = cell.equitySum / Math.max(1, cell.combos);
+      } else if (short) {
         effectiveStrength = shortScore(14 - row, 14 - col, row < col);
         inRangePct = 100;
         if (visibleBoard.length) {
@@ -1249,9 +1261,11 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
         rawMix[facingBet ? 'call' : 'check'] += rawMix.raise;
         rawMix.raise = 0;
       }
-      const gtoMix = normalizeMixTo100(rawMix);
+      const gtoMix = riverCells && !inRangePct ? rawMix : normalizeMixTo100(rawMix);
       const baseEvBB = round2(
-        street === 'preflop'
+        riverCells
+          ? Math.max(0, (effectiveStrength - potOddsPct / 100) * potBB / (1 - potOddsPct / 100))
+          : street === 'preflop'
           ? gtoMix.fold >= 99
             ? 0
             : Math.max(
@@ -1268,7 +1282,7 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
       let deltaCallPct: number | undefined;
       let evGainBB: number | undefined;
 
-      if (nodeLockShift && params.canRaise !== false) {
+      if (nodeLockShift && params.canRaise !== false && (!riverCells || inRangePct)) {
         const scale = clamp(nodeLockShift.confidenceWeight * nodeLockShift.deviationIntensity, 0, 1);
         const shifted: RangeMatrixMix = { ...gtoMix };
 
@@ -1452,6 +1466,9 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
 
   const actualAction = normalizeActionKey(decision.actualActionType || decision.actualActionLabel);
   const recommendedAction = decision.recommendedAction;
+  // A specific holding's equity against random hands cannot select a row
+  // in the short-deck postflop matrix, which pools different suit combinations.
+  const frequencyOnly = report.ruleSetId === 'shortdeck-v1' && street !== 'preflop';
 
   const visibleBoard =
     street === 'preflop'
@@ -1495,11 +1512,13 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     decision.evidence.effectiveStackBB ?? round1(Math.max(10, (decision.evidence.spr || 4) * potBB));
   const isHeadsUp = Boolean(decision.evidence.isHeadsUp);
   const call = decision.evidence.toCall;
-  const potOddsPct = report.ruleSetId === 'shortdeck-v1' && street === 'preflop'
+  const potOddsPct = report.ruleSetId === 'shortdeck-v1' && (street === 'preflop' || street === 'river')
     ? 100 * call / Math.max(1, decision.evidence.potBefore + call)
     : decision.evidence.potOddsPct;
 
   const gtoMatrix = buildCanonical169Matrix({
+    riverWeights: decision.evidence.riverWeights,
+    opponentCount: decision.evidence.opponentCount,
     ruleSetId: report.ruleSetId,
     street,
     heroPosition: report.heroPosition,
@@ -1555,7 +1574,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     decision.evidence.estimatedEquityPct != null &&
     (actualAction === 'call' || actualAction === 'fold');
   const callBB = decision.evidence.toCall / bigBlind;
-  const callValue = priced ? (decision.evidence.estimatedEquityPct! / 100) * (potBB + callBB) - callBB : 0;
+  const callValue = priced ? ((decision.evidence.rangeEquityPct ?? decision.evidence.estimatedEquityPct!) / 100) * (potBB + callBB) - callBB : 0;
   const heroActionEvBB = actualAction === 'call' ? callValue : 0;
   const bestActionEvBB = Math.max(0, callValue);
   const evLossBB = round2(bestActionEvBB - heroActionEvBB);
@@ -1751,6 +1770,8 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
 
   const deviationIntensity = clamp(deviationPct / 30, 0.25, 1.0);
   const exploitMatrix = buildCanonical169Matrix({
+    riverWeights: decision.evidence.riverWeights,
+    opponentCount: decision.evidence.opponentCount,
     ruleSetId: report.ruleSetId,
     street,
     heroPosition: report.heroPosition,
@@ -1854,7 +1875,7 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     heroCanonicalHand: report.canonicalHand,
     heroActualAction: actualAction,
     heroActualLabel: decision.actualActionLabel,
-    ...reconcileRecommendation(actionOptions, recommendedAction, decision.recommendedLabel),
+    ...reconcileRecommendation(actionOptions, frequencyOnly ? undefined : recommendedAction, decision.recommendedLabel),
     evLossBB,
     evLossPctPot: evGradeInfo.pctOfPot,
     evGrade: ({ optimal: 'best', acceptable: 'good', inaccuracy: 'inaccuracy', mistake: 'mistake' } as const)[

@@ -1,4 +1,5 @@
 import { equityStats } from './gtoRanges';
+import { shortRiverAction } from '../src/shared/shortRiver';
 import { shortPreflopStrategy, shortScore } from '../src/shared/shortStrategy';
 import type { Card, Rank, Suit } from '../src/shared/types';
 import {
@@ -154,6 +155,8 @@ export function evaluateGtoSpot(raw: GtoCoachRequest): GtoCoachReport | { ok: fa
         );
     const preflopMix = preflop?.mix ?? null;
     const recommendedAction = preflop ? preflop.recommended
+      : board.length === 5 && opponents === 1 && toCall > 0
+        ? shortRiverAction(stats, toCall / (pot + toCall), effectiveStack > toCall)
       : stats.equity < potOdds
         ? 'fold'
         : stats.equity > 0.68 && effectiveStack > toCall

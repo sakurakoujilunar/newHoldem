@@ -54,6 +54,7 @@ export interface SessionKeyHandItem {
 }
 
 export interface SessionReviewSummary {
+  priorities: ReturnType<typeof reviewPriorities>;
   totalHands: number;
   handsWon: number;
   winRatePct: number;
@@ -105,6 +106,51 @@ const STREET_LABEL_ZH: Record<'preflop' | 'flop' | 'turn' | 'river', string> = {
   turn: '转牌圈',
   river: '河牌圈',
 };
+
+const actionNames: Record<string, string> = {
+  call: '跟注', fold: '弃牌', raise: '加注', bet: '下注', check: '过牌', allin: '全下',
+};
+
+function reviewPriorities(reports: HandReviewReport[]) {
+  const items = reports.flatMap(report => report.streets.flatMap(st => st.heroDecisions.flatMap(d => {
+    if (d.verdict !== 'mistake' && d.verdict !== 'inaccuracy') return [];
+    const e = d.evidence;
+    const equity = e.rangeEquityPct ?? e.estimatedEquityPct;
+    const headsUp = e.opponentCount === 1 || (e.opponentCount == null && e.isHeadsUp);
+    const passive = (d.actualActionType === 'call' && d.recommendedAction === 'fold') ||
+      (d.actualActionType === 'fold' && d.recommendedAction === 'call');
+    const bb = Math.max(1, report.bigBlind);
+    let lossBB: number | null = null;
+    if (st.street === 'river' && headsUp && passive && e.toCall > 0 && equity != null) {
+      const callValue = (e.potBefore + e.toCall) * equity / 100 - e.toCall;
+      const loss = (d.actualActionType === 'call' ? -callValue : callValue) / bb;
+      if (loss > 0) lossBB = loss;
+    }
+    const actual = actionNames[d.actualActionType] ?? d.actualActionLabel;
+    const target = d.recommendedAction === 'raise' && !e.toCall ? '下注' : actionNames[d.recommendedAction];
+    return [{
+      hand: report.handNumber, step: d.step, street: st.street,
+      location: '第 ' + report.handNumber + ' 局 · ' + STREET_LABEL_ZH[st.street] + ' #' + d.step,
+      cards: report.canonicalHand, verdict: d.verdict, grade: d.verdictLabel,
+      action: d.actualActionLabel, suggestion: d.recommendedLabel,
+      pattern: STREET_LABEL_ZH[st.street] + ' · ' + actual + ' → ' + target,
+      potBB: e.potBefore / bb, lossBB,
+    }];
+  })));
+  // Rank the decision itself, independently of showdown and session P&L.
+  items.sort((a,b) => Number(b.verdict === 'mistake') - Number(a.verdict === 'mistake') ||
+    (b.lossBB ?? 0) - (a.lossBB ?? 0) || b.potBB - a.potBB || b.hand - a.hand || a.step - b.step);
+  const counts = new Map<string, number>();
+  const byHand = new Map<number, number>();
+  for (const item of items) {
+    counts.set(item.pattern, (counts.get(item.pattern) ?? 0) + 1);
+    byHand.set(item.hand, (byHand.get(item.hand) ?? 0) + 1);
+  }
+  const repeated = [...counts].filter(([,n]) => n > 1).sort((a,b) => b[1] - a[1]);
+  const largest = items.filter(i => i.lossBB != null).sort((a,b) => b.lossBB! - a.lossBB!)[0];
+  const most = [...byHand].sort((a,b) => b[1] - a[1])[0];
+  return { items, repeated, largest, most };
+}
 
 export function buildSessionReviewSummary(
   params: BuildSessionReviewParams
@@ -271,14 +317,8 @@ export function buildSessionReviewSummary(
   };
 
   // 1) Biggest mistake hands (up to 2 distinct hands with mistakes/inaccuracies)
-  const mistakeCandidates = [...allItemsChrono]
-    .filter((i) => i.mistakeCount > 0 || i.inaccuracyCount > 0)
-    .sort((a, b) => {
-      const scoreA = a.mistakeCount * 10 + a.inaccuracyCount * 3 + Math.max(0, -a.netBB) * 0.5;
-      const scoreB = b.mistakeCount * 10 + b.inaccuracyCount * 3 + Math.max(0, -b.netBB) * 0.5;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      return b.pot - a.pot;
-    });
+  const priorities = reviewPriorities(sorted);
+  const mistakeCandidates = [...new Set(priorities.items.map(i => i.hand))].map(n => itemByHand.get(n)!);
   for (const cand of mistakeCandidates.slice(0, 2)) {
     markAuto(cand, 'biggest_mistake');
   }
@@ -431,6 +471,7 @@ export function buildSessionReviewSummary(
   }
 
   return {
+    priorities,
     totalHands,
     handsWon,
     winRatePct,

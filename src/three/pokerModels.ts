@@ -1065,10 +1065,11 @@ export function createSharedAssetFactory(
       map: tex.top,
       bumpMap: isSoftwareGl ? null : tex.topBump,
       bumpScale: isSoftwareGl ? 0 : 0.0032,
-      roughness: 0.5,
-      metalness: 0.04,
-      clearcoat: isSoftwareGl ? 0 : 0.24,
-      clearcoatRoughness: 0.38,
+      roughness: 0.76,
+      metalness: 0,
+      clearcoat: isSoftwareGl ? 0 : 0.06,
+      clearcoatRoughness: 0.65,
+      specularIntensity: 0.35,
     });
     chipMaterials[d] = [sideMat, capMat];
   }
@@ -1095,9 +1096,9 @@ export function createSharedAssetFactory(
     metalness: 0.08,
     anisotropy: isSoftwareGl ? 0 : 0.55,
     anisotropyRotation: Math.PI * 0.25,
-    clearcoat: isSoftwareGl ? 0 : 0.34,
-    clearcoatRoughness: 0.3,
-    sheen: isSoftwareGl ? 0 : 0.42,
+    clearcoat: isSoftwareGl ? 0 : 0.12,
+    clearcoatRoughness: 0.55,
+    sheen: isSoftwareGl ? 0 : 0.18,
     sheenRoughness: 0.58,
     sheenColor: new THREE.Color(0xd4a853),
   });
@@ -1123,6 +1124,7 @@ export function createSharedAssetFactory(
         clearcoat: 0,
         sheen: 0,
         envMapIntensity: 0.14,
+        specularIntensity: 0.3,
       });
       faceMaterialCache.set(key, frontMat);
     }

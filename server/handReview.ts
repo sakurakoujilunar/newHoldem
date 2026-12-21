@@ -1,4 +1,6 @@
-import { equityStats } from './gtoRanges';
+import { encodeCardInt, equityStats } from './gtoRanges';
+import { ShortRanges } from './shortRanges';
+import { riverDeck, shortRiverAction } from '../src/shared/shortRiver';
 import { draws, shortPreflopStrategy, shortScore } from '../src/shared/shortStrategy';
 import { evaluateBestHand } from '../src/shared/handEvaluator';
 import { SESSION_PATTERN_META, type SessionPatternTag } from '../src/shared/playerInsights';
@@ -447,6 +449,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
   let preflopAggressorId: string | null = null;
   const streetContrib = new Map<string, number>();
   const activeInHand = new Set<string>(record.players.map((p) => p.id));
+  const ranges = new ShortRanges();
   let heroStackNow = heroStartChips;
 
   const resetStreetTrackers = (nextStreet: 'preflop' | 'flop' | 'turn' | 'river') => {
@@ -530,6 +533,16 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
     });
     streetEventsMap.set(pt.street, eventsList);
 
+    if (short && pt.actorId !== heroId && pt.actionType !== 'fold') {
+      const visible = record.communityCards.slice(0, { preflop: 0, flop: 3, turn: 4, river: 5 }[pt.street]);
+      const owed = Math.max(0, streetCurrentBet - actorContribBefore);
+      const raise = pt.amountAdded > owed;
+      const fraction = raise ? (pt.amountAdded - owed) / Math.max(1, potBefore + owed)
+        : pt.amountAdded / Math.max(1, potBefore);
+      ranges.observe(pt.actorId, pt.actorName, visible,
+        raise ? 'raise' : pt.amountAdded ? 'call' : 'check', fraction, streetRaises);
+    }
+
     // Evaluate Hero's real decision using pre-action state + GTO math (including check & fold!)
     if (pt.actorId === heroId && heroHoleCards) {
       const activeOpponents = Math.max(1, activeInHand.size - 1);
@@ -550,28 +563,47 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
       if (short) {
         const board = record.communityCards.slice(0, { preflop: 0, flop: 3, turn: 4, river: 5 }[pt.street]);
         const [a, b] = heroHoleCards;
+        const range = ranges.snapshot([...activeInHand].filter(id => id !== heroId));
+        const dynamic = range.lines.length > 0;
         const stats = equityStats({
           ruleSetId: record.ruleSetId,
           holeCards: heroHoleCards,
           board,
           opponentCount: activeOpponents,
-          iterations: 1200,
+          seatWeights: range.weights,
+          exact: board.length === 4 && activeOpponents === 1,
+          iterations: dynamic ? 5000 : 1200,
           rng: createDeterministicRng(7919 + pt.step),
         });
         const draw = board.length ? draws([...heroHoleCards, ...board]) : null;
         const canRaise = before?.canRaise ?? heroStackNow > toCallBefore;
+        // The opening chart already prices the first raise. Account for
+        // additional action (cold calls, reraises) via the observed equity shift.
+        const extraAction = streetRaises > 1 || range.lines.length > 1 || (!streetRaises && dynamic);
+        const adjustedOdds = extraAction
+          ? Math.min(1, Math.max(0, potOdds + stats.uniformEquity - stats.equity)) : potOdds;
         const preflop = board.length
           ? null
           : shortPreflopStrategy(
               shortScore(a.rank, b.rank, a.suit === b.suit),
-              streetRaises, potOdds,
+              streetRaises, adjustedOdds,
               heroPositionLabel === 'BTN',
               !toCallBefore, canRaise
             );
         const mix = preflop?.mix;
         // Random-hand equity is descriptive. It does not model an opponent's
         // opening range and must not independently override the preflop mix.
+        const riverBet = board.length === 5 && activeOpponents === 1 && toCallBefore > 0;
+        const riverWeights: number[] | undefined = riverBet && range.weights[0] ? [] : undefined;
+        if (riverWeights) {
+          const ids = riverDeck(board).map(encodeCardInt);
+          for (let i = 0; i < ids.length; i++)
+            for (let j = i + 1; j < ids.length; j++)
+              riverWeights.push(range.weights[0]![ids[i] * 52 + ids[j]]);
+        }
+        const weakSample = stats.method === '抽样' && stats.effectiveSamples < 200;
         const recommendedAction = preflop ? preflop.recommended
+          : riverBet ? shortRiverAction(stats, potOdds, canRaise)
           : stats.equity < potOdds
             ? 'fold'
             : stats.equity > 0.68 && canRaise
@@ -580,9 +612,10 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
                 ? 'call'
                 : 'check';
         const verdict =
-          actualNorm === recommendedAction
-            ? 'optimal'
-            : (mix ? mix[actualNorm === 'check' ? 'call' : actualNorm] >= 0.005 : Math.abs(stats.equity - potOdds) < 0.04)
+          weakSample ? 'acceptable'
+            : actualNorm === recommendedAction ? 'optimal'
+            : (riverBet && (actualNorm === 'raise' || (actualNorm === 'call' && recommendedAction === 'raise'))) ||
+              (mix ? mix[actualNorm === 'check' ? 'call' : actualNorm] >= 0.005 : Math.abs(stats.equity - potOdds) < 0.04)
               ? 'acceptable'
               : 'inaccuracy';
         const drawLabel =
@@ -604,7 +637,7 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
           analysis:
             '短牌参考策略 · 对 ' +
             activeOpponents +
-            ' 个随机对手' +
+            (dynamic ? ' 名对手按此前行动加权' : ' 个随机对手') +
             stats.method +
             stats.samples +
             ' 次，独赢 ' +
@@ -622,14 +655,20 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
             toCallBefore +
             '，参考动作为' +
             recommendedLabel +
-            '。未模拟未来下注。',
+            (riverBet ? '。仅比较跟注与弃牌，未估算加注收益。' : '。未模拟未来下注。') +
+            (weakSample ? '有效样本较少，建议可信度低。' : '') +
+            (dynamic && preflop && !extraAction ? '首次加注沿用翻前参考表。' : ''),
           evidence: {
+            rangeLines: dynamic ? range.lines : undefined,
+            rangeEquityPct: dynamic ? Number((stats.equity * 100).toFixed(1)) : undefined,
+            effectiveSamples: dynamic && stats.method === '抽样' ? Math.round(stats.effectiveSamples) : undefined,
+            riverWeights,
             canRaise,
             potBefore: contested,
             toCall: toCallBefore,
             potOddsPct: Number((potOdds * 100).toFixed(1)),
             mdfPct: Number((mdf * 100).toFixed(1)),
-            estimatedEquityPct: Number((stats.equity * 100).toFixed(1)),
+            estimatedEquityPct: Number((stats.uniformEquity * 100).toFixed(1)),
             preflopMix: mix ? { raise: mix.raise * 100, call: mix.call * 100, fold: mix.fold * 100 } : null,
             betToPotPct,
             spr,

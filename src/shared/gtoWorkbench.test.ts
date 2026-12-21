@@ -265,6 +265,35 @@ test('inferRecommendedNodeLockPreset maps opponent room stats cleanly', () => {
   assert.equal(stationRead.presetId, 'calling_station');
 });
 
+test('short turn J9o separates matrix frequency from the specific hand equity signal', () => {
+  const report = makeMockReport();
+  report.ruleSetId = 'shortdeck-v1';
+  report.canonicalHand = 'J9o';
+  report.heroHoleCards = [{ rank: 11, suit: 'spades' }, { rank: 9, suit: 'hearts' }];
+  report.communityCards = [
+    { rank: 8, suit: 'diamonds' }, { rank: 14, suit: 'spades' },
+    { rank: 10, suit: 'diamonds' }, { rank: 6, suit: 'diamonds' }, { rank: 14, suit: 'hearts' },
+  ];
+  const decision = report.streets[0].heroDecisions[0];
+  report.streets[0].street = decision.street = 'turn';
+  decision.actualActionType = 'fold';
+  decision.actualActionLabel = '弃牌';
+  decision.recommendedAction = 'call';
+  decision.recommendedLabel = '跟注';
+  Object.assign(decision.evidence, { potBefore: 400, toCall: 100, potOddsPct: 20, facingRaises: 1 });
+  for (const river of [14, 7] as const) {
+    report.communityCards[4].rank = river;
+    const wb = buildGtoSpotWorkbench({ report, decision });
+    const hero = wb.gtoMatrix.find(c => c.isHeroHand)!;
+    assert.equal(hero.combos, 12);
+    assert.deepEqual(hero.mix, { raise: 0, call: 13, check: 0, fold: 87 });
+    assert.equal(wb.recommendedAction, 'fold');
+    assert.deepEqual(wb.actionOptions.filter(o => o.isRecommended).map(o => o.gtoFreqPct), [87]);
+    assert.equal(wb.actionOptions.find(o => o.isHeroAction)?.key, 'fold');
+    assert.equal(decision.recommendedAction, 'call');
+  }
+});
+
 test('a legacy recommendation rounded to zero falls back to the most frequent action', () => {
   const report = makeMockReport();
   const decision = report.streets[0].heroDecisions[0];

@@ -1,6 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSessionReviewSummary } from './sessionReview';
+
+test('review priorities isolate repeated decisions, severity and heads-up river cost from final winnings', () => {
+  const win = makeMockReport({ handNumber: 1, netChips: 200, verdicts: [
+    {street:'turn', verdict:'mistake'}, {street:'river', verdict:'inaccuracy'},
+  ]});
+  const loss = makeMockReport({ handNumber: 2, netChips: -5000, verdicts: [
+    {street:'turn', verdict:'inaccuracy'}, {street:'river', verdict:'acceptable'},
+  ]});
+  const clean = makeMockReport({ handNumber: 3, netChips: -9000, verdicts: [
+    {street:'river', verdict:'optimal'},
+  ]});
+  const river = win.streets[1].heroDecisions[0];
+  Object.assign(river.evidence, { opponentCount:1, rangeEquityPct:10 });
+  const result = buildSessionReviewSummary({reports:[loss,win,clean]}).priorities;
+  assert.equal(result.items.length,3);
+  assert.equal(result.items[0].hand,1);
+  assert.equal(result.items[0].step,1);
+  assert.equal(result.items[0].lossBB,null);
+  assert.equal(result.largest?.step,2);
+  assert.equal(result.largest?.lossBB,0.7);
+  assert.deepEqual(result.most,[1,2]);
+  assert.deepEqual(result.repeated,[['转牌圈 · 跟注 → 弃牌',2]]);
+  river.evidence.opponentCount = 2;
+  assert.equal(buildSessionReviewSummary({reports:[win]}).priorities.largest,undefined);
+  assert.equal(buildSessionReviewSummary({reports:[clean]}).priorities.items.length,0);
+});
 import type { DecisionVerdict, HandReviewReport } from './types';
 
 function makeMockReport(overrides: {

@@ -1279,6 +1279,10 @@ export default function App() {
             isReconnecting={wsStatus === "reconnecting"}
             cameraPreset={cameraPreset}
             onToggleCameraPreset={handleToggleCameraPreset}
+            onOpenRankings={() => {
+              setRankingsTab("rankings");
+              setRankingsOpen(true);
+            }}
             onToggleMute={handleToggleMute}
             onToggleBgm={handleToggleBgm}
             onOpenAchievements={() => handleOpenPersonalCenter("achievements")}

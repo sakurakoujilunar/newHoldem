@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { shortRoomDefaults } from "./src/shared/rules";
 import crypto from "crypto";
 import express from "express";
 import fs from "fs";
@@ -376,6 +377,17 @@ function createCustomRoom(params: {
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
   const short = params.ruleSetId === "shortdeck-v1";
+  if (short) {
+    params = {
+      ...params,
+      smallBlind: params.smallBlind ?? shortRoomDefaults.smallBlind,
+      bigBlind: params.bigBlind ?? shortRoomDefaults.bigBlind,
+      startingChips: params.startingChips ?? shortRoomDefaults.startingChips,
+      turnTimeoutSec: params.turnTimeoutSec ?? shortRoomDefaults.turnTimeoutSec,
+      allowRebuy: params.allowRebuy ?? shortRoomDefaults.allowRebuy,
+      botAutoReveal: params.botAutoReveal ?? shortRoomDefaults.botAutoReveal,
+    };
+  }
   if (
     !short &&
     ((params.smallBlind !== undefined &&
@@ -390,12 +402,10 @@ function createCustomRoom(params: {
     return { ok: false, error: "未知玩法，请升级客户端" };
   if (
     short &&
-    (!Number.isInteger(params.smallBlind ?? 10) ||
-      !Number.isInteger(params.bigBlind ?? 10) ||
-      (params.smallBlind ?? 10) < 1 ||
-      (params.bigBlind ?? 10) < 1 ||
-      (params.smallBlind ?? 10) > 5000 ||
-      (params.bigBlind ?? 10) > 10000)
+    (params.smallBlind === undefined || params.bigBlind === undefined ||
+      !Number.isInteger(params.smallBlind) || !Number.isInteger(params.bigBlind) ||
+      params.smallBlind < 1 || params.bigBlind < 1 ||
+      params.smallBlind > 5000 || params.bigBlind > 10000)
   )
     return { ok: false, error: "前注与按钮盲须为有效正整数" };
   const id = normalizeRoomId(params.roomId) || generateRoomId();
@@ -431,7 +441,7 @@ function createCustomRoom(params: {
     ),
   );
   const rawBb = Math.floor(Number(params.bigBlind) || sb * 2);
-  const bb = short ? (params.bigBlind ?? 10) : Math.max(sb + 1, Math.min(10000, rawBb));
+  const bb = short ? rawBb : Math.max(sb + 1, Math.min(10000, rawBb));
   const startingChips = Math.max(
     bb * 10,
     Math.min(

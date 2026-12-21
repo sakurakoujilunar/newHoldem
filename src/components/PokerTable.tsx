@@ -10,6 +10,7 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Spade,
   UserPlus,
   Volume2,
   VolumeX,
@@ -78,6 +79,7 @@ interface PokerTableProps {
   isReconnecting?: boolean;
   cameraPreset: CameraPreset;
   onToggleCameraPreset: () => void;
+  onOpenRankings: () => void;
   onToggleMute: () => void;
   onToggleBgm: () => void;
   onOpenAchievements: () => void;
@@ -140,6 +142,7 @@ export function PokerTable({
   isReconnecting = false,
   cameraPreset,
   onToggleCameraPreset,
+  onOpenRankings,
   onToggleMute,
   onToggleBgm,
   onOpenAchievements,
@@ -779,8 +782,11 @@ export function PokerTable({
               className="touch-manipulation inline-flex items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
             >
               <span className="hidden sm:inline text-[#7D8883]">盲注</span>
-              <span>
+              <span className="hidden sm:inline">
                 {stakes(table)}
+              </span>
+              <span className="sm:hidden" aria-label={stakes(table)}>
+                {table.ruleSetId === 'shortdeck-v1' ? '短' : '长'} {table.smallBlind}/{table.bigBlind}
               </span>
               {table.pendingBlinds && (
                 <span className="text-[10px] text-[#8CC9AA]">
@@ -897,6 +903,18 @@ export function PokerTable({
             }`}
           >
             数据
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenRankings}
+            aria-label="查看牌型大小"
+            aria-haspopup="dialog"
+            title="查看牌型大小"
+            className="touch-manipulation flex h-8 items-center gap-1 px-1.5 sm:px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Spade className="h-4 w-4 text-[#C8A153]" aria-hidden="true" />
+            <span className="hidden sm:inline">牌型</span>
           </button>
 
           <button

@@ -222,7 +222,7 @@ export function GtoSpotInspector({
   const workbench: GtoSpotWorkbenchData | null = useMemo(() => {
     if (!localWorkbench) return null;
     const matchesServerSpot =
-      serverSpotData &&
+      report.ruleSetId !== 'shortdeck-v1' && serverSpotData &&
       serverSpotData.handNumber === localWorkbench.handNumber &&
       serverSpotData.decisionStep === localWorkbench.decisionStep;
     const mergedBase = matchesServerSpot
@@ -246,7 +246,7 @@ export function GtoSpotInspector({
           exploit: serverExploit,
         }
       : mergedBase;
-  }, [localWorkbench, serverSpotData, serverExploit]);
+  }, [localWorkbench, serverSpotData, serverExploit, report.ruleSetId]);
 
   if (!activeEntry || !workbench) {
     return (
@@ -256,6 +256,10 @@ export function GtoSpotInspector({
     );
   }
 
+  const shortPostflop = report.ruleSetId === 'shortdeck-v1' && workbench.street !== 'preflop';
+  const { evidence, recommendedLabel } = activeEntry.decision;
+  const riverComparison = shortPostflop && workbench.street === 'river' && evidence.toCall > 0 &&
+    (evidence.opponentCount === 1 || (evidence.opponentCount == null && evidence.isHeadsUp));
   const handleSelectOpponentRead = (opponentId: string) => {
     setSelectedOpponentId(opponentId);
     if (opponentId === 'custom') return;
@@ -421,7 +425,7 @@ export function GtoSpotInspector({
                 <div className="flex items-baseline justify-between">
                   <h4 className="text-xs font-semibold text-[#EAE6DC]">参考动作频次</h4>
                   <span className="font-mono-num text-[10px] text-[#7E8883]">
-                    策略估算
+                    {riverComparison ? '按花色组合计数' : shortPostflop ? '同类起手牌估算' : '策略估算'}
                   </span>
                 </div>
 
@@ -461,7 +465,7 @@ export function GtoSpotInspector({
                           <div className="flex items-center gap-3 font-mono-num text-[11px] shrink-0">
                             <span className="text-[#C6D0CB]">{opt.gtoFreqPct}%</span>
                             <span className="w-16 text-right font-semibold text-[#8CC9AA]">
-                              {opt.isRecommended ? '推荐' : ''}
+                              {opt.isRecommended ? (shortPostflop ? '最高频' : '推荐') : ''}
                             </span>
                           </div>
                         </div>
@@ -479,6 +483,20 @@ export function GtoSpotInspector({
                     );
                   })}
                 </div>
+                {shortPostflop && (
+                  <p className="text-[11px] leading-relaxed text-[#A1ABA6]">
+                    {riverComparison
+                      ? '百分比表示各动作在可用花色组合中的占比。仅在不会输且能独赢时提示价值加注，未计算加注收益。'
+                      : <>上表合并了 {workbench.heroCanonicalHand} 的可用花色组合。</>}
+                    {evidence.rangeEquityPct != null
+                      ? <>实际底牌对随机对手的权益为 {evidence.estimatedEquityPct}%，按对手行动加权后为 {evidence.rangeEquityPct}%。</>
+                      : <>实际底牌对随机对手的估算权益为 {evidence.estimatedEquityPct}%。</>}
+                    参考动作是{recommendedLabel}。
+                    {evidence.estimatedEquityPct != null && evidence.toCall > 0 && (
+                      <>跟注所需权益 {evidence.potOddsPct}%。</>
+                    )}
+                  </p>
+                )}
               </div>
 
               {/* Blocker / Unblocker Card Removal Ledger */}

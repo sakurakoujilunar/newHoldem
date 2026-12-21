@@ -347,7 +347,7 @@ function PokerScene3DInner({
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 0.82;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
@@ -362,7 +362,8 @@ function PokerScene3DInner({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x090b0c);
-    scene.fog = new THREE.FogExp2(0x090b0c, 0.042);
+    scene.fog = new THREE.FogExp2(0x090b0c, 0.022);
+    scene.environmentIntensity = 0.48;
 
     const buildEnvTarget = () => {
       const pmrem = new THREE.PMREMGenerator(renderer);
@@ -456,10 +457,10 @@ function PokerScene3DInner({
       wakeSoftwareLoopFn?.();
     };
 
-    const hemiLight = new THREE.HemisphereLight(0xb8d4f0, 0x1a1510, 0.52);
+    const hemiLight = new THREE.HemisphereLight(0xb8d4f0, 0x1a1510, 0.38);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 1.85);
     keyLight.position.set(2.4, 7.5, 3.6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.width = 1024;
